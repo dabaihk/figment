@@ -1,0 +1,23 @@
+// One stream of events. Triggers listen to it, the activity page shows it, browsers hear about changes from it.
+import { EventEmitter } from 'node:events'
+import { insert, run } from './db.ts'
+
+export type CrewEvent = { id: number; at: number; type: string; source: string; title: string; payload: Record<string, any> }
+export const bus = new EventEmitter()
+bus.setMaxListeners(100)
+
+let since = 0
+export function emit(type: string, title: string, payload: Record<string, any> = {}, source = ''): CrewEvent {
+  const at = Date.now()
+  const id = insert('events', { at, type, source, title, payload })
+  if (++since >= 500) { since = 0; run('delete from events where id < ?', id - 20000) }
+  const e = { id, at, type, source, title, payload }
+  bus.emit('event', e)
+  return e
+}
+/** Tells open pages that a kind of record changed, so they read it again. */
+const dirty = new Set<string>()
+export function changed(...what: string[]) {
+  if (!dirty.size) setTimeout(() => { const w = [...dirty]; dirty.clear(); bus.emit('changed', w) }, 60)
+  for (const w of what) dirty.add(w)
+}

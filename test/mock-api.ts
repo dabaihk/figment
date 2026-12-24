@@ -1,0 +1,73 @@
+// A stand-in for the Messages API. It answers from the words in the conversation, so the real Claude Code binary,
+// the SDK and all of lonevoyager can be exercised without an account. Nothing here is part of the service.
+import { createServer } from 'node:http'
+type Block = { type: 'text'; text: string } | { type: 'thinking'; text: string } | { type: 'tool_use'; name: string; input: any }
+let n = 0
+const textOf = (c: any): string => typeof c === 'string' ? c : (c ?? []).map((b: any) => b.type === 'text' ? b.text : b.type === 'tool_result' ? textOf(b.content) : '').join('\n')
+const folder = (body: any) => /Primary working directory: (\S+)/.exec(JSON.stringify(body).replaceAll('\\n', '\n'))?.[1]
+function reply(body: any): Block[] {
+  const tools = new Set((body.tools ?? []).map((t: any) => t.name)), msgs = body.messages ?? []
+  if (!tools.size) return [{ type: 'text', text: '{"title":"Mock title"}' }]
+  // The prompt being answered: the last user message that is not only tool results.
+  let at = msgs.length - 1
+  const isPrompt = (m: any) => m.role === 'user' && (typeof m.content === 'string' || m.content.some((b: any) => b.type === 'text' && !/^(<system-reminder>|Tool loaded\.)/.test(b.text.trim())))
+  while (at > 0 && !isPrompt(msgs[at])) at--
+  const prompt = textOf(msgs[at]?.content).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, ''), system = textOf(body.system)
+  const used = msgs.slice(at + 1).flatMap((m: any) => m.role === 'assistant' && Array.isArray(m.content) ? m.content.filter((b: any) => b.type === 'tool_use').map((b: any) => b.name) : [])
+  const step = used.length, last = textOf(msgs.at(-1)?.content)
+  const say = (text: string): Block[] => [{ type: 'text', text }], use = (name: string, input: any, text?: string): Block[] => [...(text ? [{ type: 'text', text } as Block] : []), { type: 'tool_use', name, input }]
+  const crew = (name: string, input: any, text?: string) => use(`mcp__crew__${name}`, input, text)
+  if (/^# T-\d+/m.test(prompt)) {
+    if (/Then call review_task for T-(\d+)/.test(prompt)) {
+      const id = /Then call review_task for (T-\d+)/.exec(prompt)![1], bad = /DRAFT ONLY/.test(prompt)
+      return step === 0 ? crew('review_task', { task: id, verdict: bad ? 'reject' : 'accept', score: bad ? 40 : 88, reason: bad ? 'It is only a draft. Finish it.' : 'All criteria are met.' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: 'Reviewed.' }) : say('Review done.')
+    }
+    if (/runs in rounds/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: /round 3 of/.test(prompt) ? 'done' : 'again', summary: 'One more round of the loop.' }) : say('Round over.')
+    if (/needs a draft first/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'done', summary: /Reviewer:/.test(prompt) || /Finish it/.test(prompt) ? 'Finished version.' : 'DRAFT ONLY' }) : say('Handed in.')
+    if (/in its worktree/.test(prompt)) return step === 0 ? use('Write', { file_path: `${folder(body)}/made.txt`, content: 'made\n' }) : step === 1 ? crew('finish_task', { outcome: /successfully/.test(last) ? 'done' : 'failed', summary: last.slice(0, 200) }) : say('Done.')
+    if (/hands work on/.test(prompt)) return step === 0 ? crew('team_overview', {}) : step === 1 ? crew('create_task', { title: 'Follow-up from an agent', brief: 'Look into it.', acceptance: 'It is looked into.' }) : step === 2 ? crew('finish_task', { outcome: 'done', summary: 'Passed on.' }) : say('Done.')
+    if (/breaks/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'failed', summary: 'The feed is down.' }) : say('Failed.')
+    if (step === 0) return crew('file_report', { title: `Morning check of the site`, body: '## All pages answer\n\nEvery page returned in under a second.\n\n| Page | Status | Time |\n|---|---|---|\n| Home | 200 | 0.31 s |\n| Library | 200 | 0.84 s |\n\n- [x] Pages\n- [x] Interface\n', kind: 'report', metrics: [{ name: 'Slowest page', value: 0.84, unit: 's' }, { name: 'Errors', value: 0 }] }, 'The checks are done, so I am filing the result.')
+    if (step === 1) return crew('record_metric', { name: 'Slowest page', value: 0.6 + (n % 5) / 10, unit: 's' })
+    if (step === 2) return crew('finish_task', { outcome: 'done', summary: 'Checked every page and filed a report. No errors.' })
+    return say('The task is handed in.')
+  }
+  const to = /delegate to (\w+)/.exec(prompt)?.[1]
+  if (to) return step === 0 ? crew('create_task', { title: `Handed over to ${to}`, brief: 'x', acceptance: 'x', agent: to }) : say(last.slice(0, 300))
+  if (/ask me/i.test(prompt)) return step === 0 ? use('AskUserQuestion', { questions: [{ question: 'Which colour should the button be?', header: 'Colour', multiSelect: false, options: [{ label: 'Blue', description: 'Matches the links' }, { label: 'Green', description: 'Reads as go' }] }] }) : say(`You chose: ${last.slice(0, 200)}`)
+  if (/make a plan/i.test(prompt)) return step === 0 ? use('Write', { file_path: /\/\S+\/plans\/[\w-]+\.md/.exec(JSON.stringify(msgs))?.[0], content: '# Plan\n\n1. Read the code\n2. Change the header\n3. Run the tests\n' }) : step === 1 ? use('ExitPlanMode', {}, 'Here is what I propose.') : say(/approved/i.test(last) ? 'The plan was approved. Starting now.' : 'I will change the plan.')
+  if (/write a file/i.test(prompt)) return step === 0 ? use('Write', { file_path: `${folder(body)}/hello.txt`, content: 'export const title = "Research"\nexport const height = 56\n' }, 'I will write the file.') : say(/declined|denied|doesn't want/i.test(last) ? 'I did not write it.' : 'The file is written.')
+  if (/track steps/i.test(prompt)) return step === 0 ? use('ToolSearch', { query: 'select:TaskCreate,TaskUpdate' }) : step < 4 ? use('TaskCreate', { subject: ['Read the code', 'Change the header', 'Run the tests'][step - 1], description: 'x' }) : step === 4 ? use('TaskUpdate', { taskId: '1', status: 'completed' }) : step === 5 ? use('TaskUpdate', { taskId: '2', status: 'in_progress' }) : say('Tracking.')
+  if (/slow/i.test(prompt)) return say(Array.from({ length: 60 }, (_, i) => `word${i}`).join(' '))
+  if (/what tools/i.test(prompt)) return say([...tools].join(' '))
+  if (/standing/i.test(prompt)) return say(system.slice(-600))
+  return [{ type: 'thinking', text: 'The person greets me, so a short answer is right.' }, { type: 'text', text: `Here is an answer to “${prompt.trim().slice(0, 80)}”.\n\n\`\`\`ts\nexport const answer = 42\n\`\`\`\n\nIt has **two** parts:\n\n1. The code above\n2. This list` }]
+}
+export function startMock(port: number) {
+  const seen: any[] = []
+  const s = createServer(async (req, res) => {
+    let raw = ''; for await (const c of req) raw += c
+    const json = (code: number, v: any) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(v)) }
+    if (!req.url?.startsWith('/v1/messages')) return json(req.method === 'HEAD' ? 200 : 404, { type: 'error', error: { type: 'not_found_error', message: 'mock' } })
+    const body = JSON.parse(raw || '{}')
+    if (req.url.includes('count_tokens')) return json(200, { input_tokens: 1200 })
+    seen.push(body); n++
+    const blocks = reply(body), id = `msg_mock${n}`, usage = { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 9000, cache_creation_input_tokens: 0 }
+    const stop = blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn'
+    const content = blocks.map((b, i) => b.type === 'tool_use' ? { type: 'tool_use', id: `toolu_${n}_${i}`, name: b.name, input: b.input } : b.type === 'thinking' ? { type: 'thinking', thinking: b.text, signature: 'mock' } : { type: 'text', text: b.text })
+    if (!body.stream) return json(200, { id, type: 'message', role: 'assistant', model: body.model, content, stop_reason: stop, stop_sequence: null, usage })
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const ev = (type: string, v: any) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...v })}\n\n`), wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+    ev('message_start', { message: { id, type: 'message', role: 'assistant', model: body.model, content: [], stop_reason: null, stop_sequence: null, usage: { ...usage, output_tokens: 1 } } })
+    for (const [i, c] of content.entries() as any) {
+      ev('content_block_start', { index: i, content_block: c.type === 'tool_use' ? { ...c, input: {} } : c.type === 'thinking' ? { type: 'thinking', thinking: '', signature: '' } : { type: 'text', text: '' } })
+      if (c.type === 'tool_use') ev('content_block_delta', { index: i, delta: { type: 'input_json_delta', partial_json: JSON.stringify(c.input) } })
+      else for (const w of (c.text ?? c.thinking).match(/\S+\s*/g) ?? []) { ev('content_block_delta', { index: i, delta: c.type === 'text' ? { type: 'text_delta', text: w } : { type: 'thinking_delta', thinking: w } }); await wait(/^word/.test(w) ? 50 : 4) }
+      if (c.type === 'thinking') ev('content_block_delta', { index: i, delta: { type: 'signature_delta', signature: 'mock' } })
+      ev('content_block_stop', { index: i })
+    }
+    ev('message_delta', { delta: { stop_reason: stop, stop_sequence: null }, usage: { output_tokens: 200 } }); ev('message_stop', {}); res.end()
+  })
+  return new Promise<{ seen: any[]; close: () => void }>(ok => s.listen(port, '127.0.0.1', () => ok({ seen, close: () => s.close() })))
+}
+if (process.argv[1]?.endsWith('mock-api.ts')) startMock(Number(process.argv[2] ?? 8799)).then(() => console.log('mock api ready'))

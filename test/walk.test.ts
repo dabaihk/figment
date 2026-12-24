@@ -1,0 +1,31 @@
+// Uses the pages the way a person does.
+import { seeded } from './seed.ts'
+import { check, failures } from './harness.ts'
+const { chromium } = await import('playwright-core')
+const s = await seeded(18860), b = await chromium.launch()
+try {
+  const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); await c.addCookies([{ name: 'lonevoyager_local', value: s.cookie, url: s.base }])
+  const p = await c.newPage(); p.setDefaultTimeout(8000); p.on('pageerror', (e: any) => check('no script error', false, e.message))
+  // the queue: answer in place
+  await p.goto(s.base + '/'); await p.waitForSelector('.qi')
+  const n = await p.locator('.qi .sq.decide').count()
+  await p.getByRole('button', { name: /Pick a button colour/ }).first().click(); await p.locator('.opt', { hasText: 'Green' }).click()
+  await p.waitForFunction((n: number) => document.querySelectorAll('.qi .sq.decide').length < n, n); check('a question is answered from the queue', true)
+  await p.getByRole('button', { name: /Find why the library/ }).first().click(); await p.getByRole('button', { name: 'Accept', exact: true }).click(); await s.until('accepted', async () => (await s.api('GET', `/api/tasks/${s.ids.task}`)).status === 'done'); check('a review is accepted from the queue', true)
+  await p.locator('body').click({ position: { x: 700, y: 890 } }).catch(() => {}); await p.keyboard.press('j'); check('the keyboard moves through the queue', await p.locator('.qi.on').count() === 1)
+  // board: drag a card
+  await p.goto(s.base + '/board'); const card = p.locator('.tcard', { hasText: 'Compare three charting' }); await card.waitFor(); await p.waitForTimeout(700); await card.dragTo(p.locator('.col[aria-label="Done"]')); await s.until('moved', async () => (await s.api('GET', '/api/tasks')).find((t: any) => t.title.startsWith('Compare three')).status === 'done'); await p.locator('.col[aria-label="Done"] .tcard', { hasText: 'Compare three' }).waitFor(); await p.waitForTimeout(200); check('a card can be dragged', true)
+  await p.locator('.tcard', { hasText: 'Weekly summary' }).dragTo(p.locator('.col[aria-label="Up next"]')); await p.waitForSelector('.toasts .bad'); check('a card without an agent says why it cannot start', (await p.locator('.toasts .bad').innerText()).includes('Assign an agent'))
+  // new session from the page, streaming, then the menu to steer
+  await p.goto(s.base + '/threads'); await p.locator('textarea').fill('Hello from the browser'); await p.keyboard.press('Enter'); await p.waitForURL(/threads\/[0-9a-f-]{36}/); await p.waitForSelector('.m-end'); check('a session starts from the page', (await p.locator('.m-user').innerText()).includes('Hello from the browser'))
+  await p.locator('textarea').fill('be slow'); await p.keyboard.press('Enter'); await p.waitForSelector('.m-note .spin'); await p.locator('textarea').fill('and then this'); await p.keyboard.press('Enter'); await p.waitForSelector('.queue div'); check('a follow-up is queued while it works', true); await p.waitForFunction(() => document.querySelectorAll('.m-user').length === 3, null, { timeout: 15000 }); check('the queued follow-up is sent', true)
+  // terminal, and a lost connection
+  await p.goto(s.base + '/files?tab=terminal'); await p.getByRole('button', { name: 'Open a terminal' }).click(); await p.waitForSelector('.xterm-screen'); await p.waitForTimeout(900); await p.keyboard.type('echo $((6*7))\n'); await p.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('42')); check('the terminal takes commands', true)
+  await c.setOffline(true); await p.evaluate(() => 0); await c.setOffline(false); await p.reload(); await p.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('42'), null, { timeout: 8000 }); check('the terminal is still there after a reload', true)
+  await p.goto(s.base + '/reports/1'); await p.waitForSelector('.md'); await s.until('read', async () => (await s.api('GET', '/api/reports')).find((r: any) => r.id === 1).read_at); check('opening a report marks it read', true); await p.keyboard.press('Control+k'); await p.keyboard.type('otis'); await p.keyboard.press('Enter'); await p.waitForURL(/team\//); check('the palette goes to an agent', true)
+  // file editor
+  await p.goto(`${s.base}/files?path=${s.work}/readme.md`); await p.getByRole('button', { name: 'Edit' }).click(); await p.locator('.cm-content').click(); await p.keyboard.type('Changed. '); await p.keyboard.press('Control+s'); await p.waitForSelector('.toasts'); check('a file is edited and saved', (await s.api('GET', `/api/file?path=${s.work}/readme.md`)).text.includes('Changed. '))
+  // a new agent with a schedule
+  await p.goto(s.base + '/team/new?role=Science officer'); await p.getByLabel('Name').fill('Remy'); await p.getByLabel('How often').selectOption('weekdays'); await p.getByRole('button', { name: 'Create agent' }).click(); await p.waitForURL(/team\/\w{8}$/); await p.waitForSelector('text=check-in'); check('an agent is created with its schedule', (await s.api('GET', '/api/triggers')).some((t: any) => t.name === "Remy's check-in" && t.spec.cron === '0 9 * * 1-5'))
+} catch (e: any) { check(`the walk ran to its end (${e.message.slice(0, 400)})`, false) } finally { await b.close(); await s.stop() }
+process.exit(failures ? 1 : 0)

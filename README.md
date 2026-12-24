@@ -1,0 +1,60 @@
+# Lone Voyager
+
+**One captain, a crew of agents.** A self-hosted web interface for Claude sessions on your own server, with a crew of agents on top that only calls you when it needs a decision.
+
+![The bridge](docs/images/bridge.png)
+
+One person can run a whole ship, if the crew handles the routine and the captain is called only when it matters. Your attention is the narrowest part of the system, so everything here is built to spend less of it.
+
+- **Bridge.** The home page is one queue: what needs you, most important first, answered in place. Red alerts on top. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
+- **Sessions.** Every Claude Code session on the server, also those another program has open. Start, follow, queue follow-ups, steer, stop, plan, fork, answer permissions and questions. Steps, changes, files and a terminal sit beside the conversation.
+- **Crew.** Agents with a post, a goal, a budget and someone they report to. A first officer can review the others' work before it reaches you.
+- **Board.** Every piece of work as a card, with unread marks, priority, dependencies, and loops that repeat until a condition holds.
+- **Standing orders.** What starts work without you: schedules, loops, events, hook calls, new commits, changed files.
+- **Captain's log and scores.** The reports the crew files, and how well each agent does: accepted, reliable, quality, within budget.
+
+| A session asking for permission | The crew |
+| --- | --- |
+| ![A session](docs/images/session.png) | ![The crew](docs/images/crew.png) |
+
+## Try it
+
+You need Node 22.18 or later, git, and credentials for Claude.
+
+```bash
+npm ci
+npm run build
+ANTHROPIC_API_KEY=... npm start
+```
+
+It prints an address and a token for this run. It listens on this machine only.
+
+## Install it on a server
+
+With systemd, as the account whose sessions and projects it should work with:
+
+```bash
+npm ci
+sudo LONEVOYAGER_USER=$USER LONEVOYAGER_ROOTS=$HOME/code ops/install.sh
+```
+
+Then open it through an SSH tunnel, or put it on the web behind Cloudflare with client certificates. [docs/deploy.md](docs/deploy.md) describes both, and every setting.
+
+## Know what you are opening
+
+Whoever gets in can run commands as the account it runs under. So can an agent that is allowed to run any command: budgets, reviews and permission prompts cannot hold it back. Read [SECURITY.md](SECURITY.md) before you put it on the internet.
+
+Agents spend money while you are away. There are limits per run, per agent and per day, and one switch, **All stop**, that keeps the crew from starting anything new.
+
+## Good to know
+
+- Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
+- Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
+- The ship's language is one file, [`web/src/voice.ts`](web/src/voice.ts). Change it there if you prefer plain words.
+- How it is built: [docs/architecture.md](docs/architecture.md). How to help: [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence and names
+
+MIT, see [LICENSE](LICENSE). It uses the [Claude Agent SDK](https://code.claude.com/docs/en/agent-sdk/overview), which comes under [Anthropic's own terms](https://www.anthropic.com/legal/commercial-terms) and is not part of this licence. Anthropic does not let other products offer claude.ai sign-in or its rate limits without approval, so use an API key or a Claude Console account.
+
+This is an independent project. It is not made, endorsed or supported by Anthropic. The nautical language is a nod to the starship shows many of us grew up with; the project has no connection to any of them.

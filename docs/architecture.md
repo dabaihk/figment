@@ -1,0 +1,42 @@
+# How it is built
+
+One Node process, one SQLite file, one React client. No other services.
+
+## Two layers
+
+| Layer | Unit | Code |
+| --- | --- | --- |
+| Sessions | A thread is one Claude Code session, driven through the Claude Agent SDK, or followed from its transcript when another program holds it | `server/threads.ts`, `server/transcripts.ts` |
+| Work | A task belongs to an agent. Doing it is a run. A run happens in a thread | `server/team.ts` |
+
+`server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.
+
+Agents hand in work, file reports and pass tasks on through the `crew` tools, an MCP server inside the process. Every session gets the general ones; only an agent at work can finish or review a task.
+
+## What reaches the captain
+
+`server/attention.ts` alone decides:
+
+- **Decide.** Something stands still until you answer: permissions, questions, plans, reviews, blocked work. Always shown.
+- **Read.** Results of tasks you created, urgent ones, and those of agents set to show every result. Shown until read.
+- **Loop.** The rest: hand-offs, a lead's reviews, retries, check-ins, routine results. Counted, never shown as an item.
+
+It also records how long work waited for you.
+
+## What keeps the loop from running away
+
+Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you.
+
+## Sessions that another program has open
+
+Claude Code notes its running sessions in `~/.claude/sessions`. A session that another program holds is followed by reading its transcript as it grows. Two programs writing to one session would tear it apart, so you can fork it, or move it here once it is idle: that ends the other program's process and resumes the session.
+
+Transcripts can pass 100 MB. Nothing reads one whole: the list reads both ends of each file, a thread is read backwards in pieces.
+
+## The client
+
+`web/src/store.ts` holds plain cached reads and one socket. The server says which kinds of record changed, and the client reads those again; open threads are streamed. `web/src/voice.ts` holds the ship's language.
+
+## Tests
+
+`npm test` starts the real server with the real Claude Code program against `test/mock-api.ts`, a stand-in for the model that answers from a script. It needs no account and costs nothing. `npm run test:browser` does the same with a browser.
