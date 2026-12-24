@@ -5,6 +5,7 @@ const { chromium } = await import('playwright-core')
 const s = await seeded(18860), b = await chromium.launch()
 try {
   const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); await c.addCookies([{ name: 'lonevoyager_local', value: s.cookie, url: s.base }])
+  await c.addInitScript(() => { (window as any).SpeechRecognition = (window as any).webkitSpeechRecognition = class { constructor() { (window as any).recogniser = this } start() {} stop() { setTimeout(() => (this as any).onend?.()) } abort() {} } })
   const p = await c.newPage(); p.setDefaultTimeout(8000); p.on('pageerror', (e: any) => check('no script error', false, e.message))
   // the queue: answer in place
   await p.goto(s.base + '/'); await p.waitForSelector('.qi')
@@ -25,6 +26,17 @@ try {
   await p.goto(s.base + '/reports/1'); await p.waitForSelector('.md'); await s.until('read', async () => (await s.api('GET', '/api/reports')).find((r: any) => r.id === 1).read_at); check('opening a report marks it read', true); await p.keyboard.press('Control+k'); await p.keyboard.type('otis'); await p.keyboard.press('Enter'); await p.waitForURL(/team\//); check('the palette goes to an agent', true)
   // file editor
   await p.goto(`${s.base}/files?path=${s.work}/readme.md`); await p.getByRole('button', { name: 'Edit' }).click(); await p.locator('.cm-content').click(); await p.keyboard.type('Changed. '); await p.keyboard.press('Control+s'); await p.waitForSelector('.toasts'); check('a file is edited and saved', (await s.api('GET', `/api/file?path=${s.work}/readme.md`)).text.includes('Changed. '))
+  // dictation, with a stand-in for the browser's recogniser
+  await p.goto(s.base + '/threads'); await p.locator('.box textarea').fill(''); await p.getByRole('button', { name: /^Dictate/ }).click(); await p.waitForSelector('.hearing')
+  const speak = (text: string, final: boolean) => p.evaluate(([t, f]: any) => { const r: any = [{ transcript: t }]; r.isFinal = f; (window as any).recogniser.onresult({ resultIndex: 0, results: [r] }) }, [text, final])
+  await speak('fix the', false); check('words show while they are spoken', (await p.locator('.hearing').innerText()).includes('fix the') && await p.locator('.box textarea').inputValue() === '')
+  await speak('fix the header', true); await speak('and test it', true); await p.waitForTimeout(100); check('spoken words land in the message', await p.locator('.box textarea').inputValue() === 'fix the header and test it', await p.locator('.box textarea').inputValue())
+  await p.getByRole('button', { name: 'Stop dictation' }).click(); await p.waitForSelector('.hearing', { state: 'detached' })
+  // the bridge: an order to an agent, spoken, and the log keeper
+  await p.goto(s.base + '/'); await p.waitForSelector('.order'); await p.locator('.order').getByRole('button', { name: /^Dictate/ }).click(); await speak('Check the feed again. Tell me what is wrong', false); await p.getByRole('button', { name: 'Give the order' }).click()
+  const order: any = await s.until('the order', async () => (await s.api('GET', '/api/tasks')).find((t: any) => t.title === 'Check the feed again.')); check('an order goes to the first officer, with words still being spoken', order.agent_id === (await s.api('GET', '/api/agents')).find((a: any) => a.name === 'Ada').id && order.brief.endsWith('what is wrong'), order)
+  await p.getByRole('button', { name: 'Sign on the log keeper' }).click(); await p.waitForSelector('.brief .recap', { timeout: 20000 }); check('the log keeper signs on and briefs', (await p.locator('.brief').innerText()).includes('The header is in review') && !(await p.locator('.brief').innerText()).includes('Waiting for you: nothing'), await p.locator('.brief').innerText())
+  await p.goto(s.base + '/journal'); await p.waitForSelector('.logbook li'); check('the journal shows its entries by time', /\d\d:\d\d/.test(await p.locator('.logbook').first().innerText()))
   // a new agent with a schedule
   await p.goto(s.base + '/team/new?role=Science officer'); await p.getByLabel('Name').fill('Remy'); await p.getByLabel('How often').selectOption('weekdays'); await p.getByRole('button', { name: 'Create agent' }).click(); await p.waitForURL(/team\/\w{8}$/); await p.waitForSelector('text=check-in'); check('an agent is created with its schedule', (await s.api('GET', '/api/triggers')).some((t: any) => t.name === "Remy's check-in" && t.spec.cron === '0 9 * * 1-5'))
 } catch (e: any) { check(`the walk ran to its end (${e.message.slice(0, 400)})`, false) } finally { await b.close(); await s.stop() }

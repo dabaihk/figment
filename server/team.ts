@@ -19,7 +19,9 @@ const MAX_DEPTH = 4, MAX_REVIEW_ROUNDS = 3, TASKS_PER_RUN = 20
 const tag = (id: number) => `T-${id}`
 
 // ---------------------------------------------------------------- agents
-const AGENT_FIELDS = ['name', 'role', 'goal', 'instructions', 'icon', 'color', 'cwd', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
+/** Tools that go with a duty, added by the module that knows the duty. */
+export const toolsFor: ((t: Thread) => any[])[] = []
+const AGENT_FIELDS = ['name', 'role', 'duty', 'goal', 'instructions', 'icon', 'color', 'cwd', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
 const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
 export const agents = () => all('select * from agents where archived=0 order by created_at').map(agentOut)
 const agentOut = (a: any) => ({ ...a, allow: JSON.parse(a.allow), enabled: !!a.enabled, worktree: !!a.worktree })
@@ -31,6 +33,8 @@ export function saveAgent(id: string | undefined, body: any) {
   if (p.effort && !EFFORTS.includes(p.effort)) throw new Problem('Unknown effort level.')
   if (p.review && !['human', 'lead', 'none'].includes(p.review)) throw new Problem('Unknown review setting.')
   if (p.surface && !['decisions', 'results'].includes(p.surface)) throw new Problem('Unknown setting for what reaches you.')
+  if (p.duty && p.duty !== 'journal') throw new Problem('Unknown duty.')
+  if (p.duty === 'journal') { const k = one(`select id, name from agents where duty='journal' and archived=0 and id<>?`, id ?? ''); if (k) throw new Problem(`${k.name} already keeps the log.`) }
   if (p.context && !['fresh', 'continuous'].includes(p.context)) throw new Problem('Unknown context setting.')
   if (p.cwd !== undefined || !id) { p.cwd = p.cwd || config.defaultCwd; p.cwd = folder(p.cwd) }
   for (const k of ['max_parallel', 'timeout_min', 'run_budget', 'day_budget']) if (p[k] !== undefined) { p[k] = Number(p[k]); if (!(p[k] >= 0)) throw new Problem('Limits must be zero or more.') }
@@ -322,7 +326,7 @@ function crewTools(t: Thread) {
     })),
   ]
   if (!t.agentId) return base
-  return [...base,
+  return [...base, ...toolsFor.flatMap(f => f(t)),
     tool('record_metric', 'Records a number that shows how you are doing against your goal, so it can be followed over time.', { name: z.string(), value: z.number(), unit: z.string().optional() }, guard(a => { insert('metrics', { agent_id: t.agentId, task_id: t.taskId, name: a.name, value: a.value, unit: a.unit ?? '', at: Date.now() }); changed('runs'); return 'Recorded.' })),
     tool('finish_task', 'Hands in your current task. Call it once, as the last thing you do.', {
       outcome: z.enum(['done', 'again', 'blocked', 'failed']).describe('done: the acceptance criteria are met. again: only for a task that runs in rounds, when another round is needed. blocked: you need something you cannot get. failed: you tried and it did not work.'),

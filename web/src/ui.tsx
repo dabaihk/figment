@@ -7,7 +7,7 @@ import { go, toasts, useApi, useStore, usd } from './store.ts'
 export type Icon = L.LucideIcon
 export const AGENT_ICONS: Record<string, Icon> = { compass: L.Compass, hammer: L.Hammer, shield: L.ShieldCheck, microscope: L.Microscope, radar: L.Radar, wrench: L.Wrench, book: L.BookOpen, pen: L.PenLine, chart: L.ChartLine, bug: L.Bug, rocket: L.Rocket, flask: L.FlaskConical, server: L.Server, database: L.Database, search: L.Search, megaphone: L.Megaphone, scale: L.Scale, coins: L.Coins, bot: L.Bot, broom: L.Paintbrush }
 export const agentIcon = (k?: string) => AGENT_ICONS[k ?? 'bot'] ?? L.Bot
-export type Agent = { id: string; name: string; role: string; goal: string; instructions: string; icon: string; color: number; cwd: string; model: string; effort: string; mode: string; reports_to: string | null; review: string; surface: string; max_parallel: number; run_budget: number; day_budget: number; timeout_min: number; context: string; worktree: boolean; allow: string[]; enabled: boolean; thread_id?: string }
+export type Agent = { id: string; name: string; role: string; duty: string; goal: string; instructions: string; icon: string; color: number; cwd: string; model: string; effort: string; mode: string; reports_to: string | null; review: string; surface: string; max_parallel: number; run_budget: number; day_budget: number; timeout_min: number; context: string; worktree: boolean; allow: string[]; enabled: boolean; thread_id?: string }
 
 export function Avatar({ agent, size = 32, state }: { agent?: Pick<Agent, 'icon' | 'color' | 'name'> & { enabled?: boolean }; size?: number; state?: 'running' | 'waiting' }) {
   const I = agent ? agentIcon(agent.icon) : L.User

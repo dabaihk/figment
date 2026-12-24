@@ -44,7 +44,7 @@ export function queue() {
     if (shown.has(r.task_id) || !(r.kind === 'incident' || !r.agent_id || r.surface === 'results' || ['you', 'a session'].includes(r.created_by) || (r.priority ?? 2) <= 1)) continue
     items.push({ key: `report:${r.id}`, level: 'read', kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: r.body.replace(/[#*|`>-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, holds: 0, unread: true, link: `/reports/${r.id}` })
   }
-  for (const t of all('select id, title, active_at from threads where unread=1 and archived=0 and agent_id is null')) items.push({ key: `thread:${t.id}`, level: 'read', kind: 'thread', priority: 2, title: t.title || 'A session', line: 'Finished its turn', since: t.active_at, agent: null, task: null, thread: t.id, report: null, holds: 0, unread: true, link: `/threads/${t.id}` })
+  // A session of the captain's own that finished shows as unread in the list of sessions. Only what stands still comes here.
   const asleep = new Map(all('select key, until from snoozes where until>?', now()).map(s => [s.key, s.until]))
   // Decisions first; among them urgent ones, then those that hold up other work, then the longest waiting.
   const order = (i: Item) => [i.level === 'decide' ? 0 : 1, i.priority, -i.holds, i.level === 'decide' ? i.since : -i.since]
@@ -55,7 +55,7 @@ export function queue() {
 /** What the team settled by itself since the person last said they were caught up. */
 export function digest() {
   const from = Math.max(setting('caught_up', 0), now() - 7 * 86_400_000)
-  const runs = all(`select r.*, t.kind, t.created_by, t.title, t.priority, a.name agent_name from runs r join tasks t on t.id=r.task_id left join agents a on a.id=r.agent_id where r.ended_at>=? order by r.id desc`, from)
+  const runs = all(`select r.*, t.kind, t.created_by, t.title, t.priority, a.name agent_name from runs r join tasks t on t.id=r.task_id left join agents a on a.id=r.agent_id where r.ended_at>=? and t.kind<>'journal' order by r.id desc`, from)
   const waits = all('select * from waits where coalesce(ended_at, ?)>=?', now(), from), reached = new Set(waits.filter(w => w.key.startsWith('task:')).map(w => Number(w.key.slice(5))))
   const asked = new Set(waits.filter(w => w.key.startsWith('ask:') && w.task_id).map(w => w.task_id))
   const alone = runs.filter(r => !reached.has(r.task_id) && !asked.has(r.task_id))
@@ -65,7 +65,7 @@ export function digest() {
     leadAccepted: runs.filter(r => r.verdict === 'accepted' && r.reviewed_by !== 'you').length, sentBack: runs.filter(r => r.verdict === 'rejected' && r.reviewed_by !== 'you').length,
     handoffs: one<{ n: number }>(`select count(*) n from tasks where created_at>=? and kind='task' and created_by in (select name from agents)`, from)!.n, checkins: runs.filter(r => r.kind === 'checkin').length,
     failed: runs.filter(r => r.status === 'failed').length, cost: runs.reduce((s, r) => s + r.cost, 0),
-    quiet: alone.filter(r => r.kind !== 'review').slice(0, 40).map(r => ({ run: r.id, task: r.task_id, title: r.title, agent: r.agent_id, summary: r.summary.slice(0, 200), outcome: r.outcome, verdict: r.verdict, at: r.ended_at })),
+    quiet: alone.filter(r => !['review', 'journal'].includes(r.kind)).slice(0, 40).map(r => ({ run: r.id, task: r.task_id, title: r.title, agent: r.agent_id, summary: r.summary.slice(0, 200), outcome: r.outcome, verdict: r.verdict, at: r.ended_at })),
   }
 }
 export function markRead(keys: string[], unread = false) {

@@ -6,12 +6,12 @@
 
 One person can run a whole ship, if the crew handles the routine and the captain is called only when it matters. Your attention is the narrowest part of the system, so everything here is built to spend less of it.
 
-- **Bridge.** The home page is one queue: what needs you, most important first, answered in place. Red alerts on top. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
-- **Sessions.** Every Claude Code session on the server, also those another program has open. Start, follow, queue follow-ups, steer, stop, plan, fork, answer permissions and questions. Steps, changes, files and a terminal sit beside the conversation.
+- **Bridge.** You are briefed when you arrive: a recap of the day and what happened since you left. You give orders to agents, typed or spoken. Below that is one queue: what needs you, most important first, answered in place. Red alerts on top. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
+- **Sessions.** The engine room, seldom needed: every Claude Code session on the server, also those another program has open. Start, follow, queue follow-ups, steer, stop, plan, fork, answer permissions and questions. Steps, changes, files and a terminal sit beside the conversation.
 - **Crew.** Agents with a post, a goal, a budget and someone they report to. A first officer can review the others' work before it reaches you.
 - **Board.** Every piece of work as a card, with unread marks, priority, dependencies, and loops that repeat until a condition holds.
 - **Standing orders.** What starts work without you: schedules, loops, events, hook calls, new commits, changed files.
-- **Captain's log and scores.** The reports the crew files, and how well each agent does: accepted, reliable, quality, within budget.
+- **Captain's log and scores.** A log keeper writes a journal in order of time, with a recap for each day. Next to it are the reports the crew files, and how well each agent does: accepted, reliable, quality, within budget.
 
 | A session asking for permission | The crew |
 | --- | --- |
@@ -48,6 +48,7 @@ Agents spend money while you are away. There are limits per run, per agent and p
 
 ## Good to know
 
+- Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text.
 - Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
 - Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
 - The ship's language is one file, [`web/src/voice.ts`](web/src/voice.ts). Change it there if you prefer plain words.

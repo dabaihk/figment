@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import * as L from 'lucide-react'
 import { api, attempt, short, toast, useApi, useLocal, type View } from './store.ts'
+import { Hearing, join, Mic, useDictation } from './dictation.tsx'
 import { Button, EFFORT, Menu, MODES, modelOptions, Select, useAppState } from './ui.tsx'
 
 export function Ring({ used, max, size = 22 }: { used: number; max: number; size?: number }) {
@@ -27,13 +28,16 @@ export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocu
   const choices = pop?.kind === '/' ? commands.filter(c => c.name.toLowerCase().includes(pop.q.toLowerCase())).slice(0, 40).map(c => ({ key: c.name, label: `/${c.name}`, hint: c.description })) : files.slice(0, 20).map(f => ({ key: f.path, label: f.name, hint: '' }))
   useLayoutEffect(() => { const b = box.current; if (b) { b.style.height = '0'; b.style.height = `${Math.min(b.scrollHeight + 2, innerHeight * 0.4)}px` } }, [text])
   useEffect(() => { setAt(0) }, [pop?.q, pop?.kind])
+  // Spoken words go in at the cursor, which then moves behind them.
+  const latest = useRef(text); latest.current = text
+  const d = useDictation(w => { const c = document.activeElement === box.current ? box.current!.selectionStart : latest.current.length, head = join(latest.current.slice(0, c), w), tail = latest.current.slice(c); setText(latest.current = head + (tail && !/^\s/.test(tail) ? ' ' : '') + tail); requestAnimationFrame(() => box.current?.setSelectionRange(head.length, head.length)) })
   const type = (v: string, caret: number) => {
     setText(v); const before = v.slice(0, caret), m = /(^|\s)([@/])([^\s@]*)$/.exec(before)
     setPop(m && (m[2] === '@' || /^\/\S*$/.test(before)) ? { kind: m[2] as any, q: m[3], from: caret - m[3].length - 1 } : undefined)
   }
   const choose = (label: string) => { const c = box.current!.selectionStart, n = `${text.slice(0, pop!.from)}${pop!.kind === '@' ? '@' : ''}${label} ${text.slice(c)}`; setText(n); setPop(undefined); box.current!.focus() }
   const add = async (list: Iterable<File>) => { for (const f of list) if (f.type.startsWith('image/')) await attempt(async () => { const d = await shrink(f); setImages(i => [...i, d].slice(0, 8)) }); else toast('Only images can be attached. Mention files in the project with @.', true) }
-  const send = async (how?: 'queue' | 'steer' | 'stop') => { if ((!text.trim() && !images.length) || busy) return; setBusy(true); if (await onSend(text, images, how)) { setText(''); setImages([]) } setBusy(false); box.current?.focus() }
+  const send = async (how?: 'queue' | 'steer' | 'stop') => { const said = join(latest.current, d.finish()); if ((!said.trim() && !images.length) || busy) return; setBusy(true); if (await onSend(said, images, how)) { setText(''); setImages([]) } else setText(said); setBusy(false); box.current?.focus() }
   return <div className="compose"><div>
     {view && view.queue.length > 0 && <div className="queue">{view.queue.map(q => <div key={q.id}><L.ListEnd size={14} className="muted" /><span className="grow clip">{q.text || 'Images'}{q.images ? ` · ${q.images} image${q.images > 1 ? 's' : ''}` : ''}</span><Button small kind="quiet" icon={L.Pencil} title="Edit" onClick={() => { setText(text ? `${text}\n${q.text}` : q.text); void api('DELETE', `/api/queue/${q.id}`); box.current?.focus() }} /><Button small kind="quiet" icon={L.X} title="Remove from the queue" onClick={() => attempt(() => api('DELETE', `/api/queue/${q.id}`))} /></div>)}</div>}
     <div className={`box ${drop ? 'drop' : ''}`} onDragOver={e => { e.preventDefault(); setDrop(true) }} onDragLeave={() => setDrop(false)} onDrop={e => { e.preventDefault(); setDrop(false); void add(e.dataTransfer.files) }}>
@@ -50,11 +54,12 @@ export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocu
           if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { if (matchMedia('(pointer:coarse)').matches && !e.metaKey && !e.ctrlKey) return; e.preventDefault(); void send(working && (e.metaKey || e.ctrlKey) ? 'steer' : undefined) }
           if (e.key === 'Escape' && working) { e.preventDefault(); void attempt(() => api('POST', `/api/threads/${id}/stop`)) }
         }} />
-      <footer><input ref={file} type="file" accept="image/*" multiple hidden onChange={e => { void add([...e.target.files!]); e.target.value = '' }} /><Button small kind="quiet" icon={L.Paperclip} title="Attach images" onClick={() => file.current?.click()} />
+      <Hearing d={d} />
+      <footer><input ref={file} type="file" accept="image/*" multiple hidden onChange={e => { void add([...e.target.files!]); e.target.value = '' }} /><Button small kind="quiet" icon={L.Paperclip} title="Attach images" onClick={() => file.current?.click()} /><Mic d={d} />
         <Pickers value={settings} onChange={onSettings} /><span className="grow" />{view && <Ring {...view.context} />}
         {working && <Button small icon={L.Square} title="Stop this turn (Esc)" onClick={() => attempt(() => api('POST', `/api/threads/${id}/stop`))} style={{ marginLeft: 5 }} />}
-        {working && text.trim() ? <Menu button={o => <Button small kind="main" icon={L.ListEnd} busy={busy} onClick={o}>Send</Button>} items={[{ label: 'Queue', hint: 'Sent when this turn ends · Enter', icon: L.ListEnd, run: () => send('queue') }, { label: 'Send now', hint: 'Claude reads it at its next step · Ctrl+Enter', icon: L.CornerDownRight, run: () => send('steer') }, { label: 'Stop and send', hint: 'Interrupts what it is doing', icon: L.OctagonX, run: () => send('stop') }]} />
-          : <Button small kind="main" icon={L.ArrowUp} busy={busy} disabled={!text.trim() && !images.length} title="Send" onClick={() => send()} style={{ marginLeft: 5 }} />}
+        {working && (text.trim() || d.heard) ? <Menu button={o => <Button small kind="main" icon={L.ListEnd} busy={busy} onClick={o}>Send</Button>} items={[{ label: 'Queue', hint: 'Sent when this turn ends · Enter', icon: L.ListEnd, run: () => send('queue') }, { label: 'Send now', hint: 'Claude reads it at its next step · Ctrl+Enter', icon: L.CornerDownRight, run: () => send('steer') }, { label: 'Stop and send', hint: 'Interrupts what it is doing', icon: L.OctagonX, run: () => send('stop') }]} />
+          : <Button small kind="main" icon={L.ArrowUp} busy={busy} disabled={!text.trim() && !images.length && !d.heard} title="Send" onClick={() => send()} style={{ marginLeft: 5 }} />}
       </footer>
     </div></div></div>
 }

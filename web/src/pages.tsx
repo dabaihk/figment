@@ -8,14 +8,25 @@ import { Tree } from './tree.tsx'
 import { Changes, Terminals } from './panels.tsx'
 import { say } from './voice.ts'
 import { SignIn } from './threads.tsx'
+import { Entries } from './bridge.tsx'
 const Editor = lazy(() => import('./editor.tsx'))
 const KIND: Record<string, Icon> = { report: L.FileText, finding: L.Lightbulb, plan: L.Map, review: L.Scale, incident: L.Siren }
 
+function LogTabs({ on }: { on: 'journal' | 'reports' }) { return <Tabs value={on} onChange={k => go(`/${k}`)} tabs={[['journal', 'Journal', L.NotebookPen], ['reports', 'Reports', L.FileText]]} /> }
+type Day = { day: string; recap: { body: string; updated_at: number } | null; entries: any[] }
+export function Journal() {
+  const first = useApi<Day[]>('/api/journal', ['journal']).data, [older, setOlder] = useState<Day[]>([]), [end, setEnd] = useState(false), days = [...(first ?? []), ...older.filter(o => !first?.some(d => d.day === o.day))]
+  if (!first) return <Loading />
+  const more = () => attempt(async () => { const r = await api<Day[]>('GET', `/api/journal?before=${days.at(-1)!.day}`); setOlder(o => [...o, ...r]); if (r.length < 7) setEnd(true) })
+  return <div className="page" style={{ maxWidth: 880 }}><Head title={say.log} sub="What happened, in order of time, written by the log keeper."><LogTabs on="journal" />{days.length > 0 && <a className="btn plain" href="/api/journal.md"><L.Download size={16} />Download</a>}<Button icon={L.PenLine} onClick={() => attempt(() => api('POST', '/api/journal/write'), 'The log is being written')}>Write now</Button></Head>
+    {!days.length ? <div className="card"><Empty icon={L.NotebookPen} title="The log is empty" action={<Button onClick={() => go('/')}>Go to the {say.home.toLowerCase()}</Button>}>The log keeper writes here several times a day, and whenever you arrive after being away.</Empty></div> : days.map(d => <section key={d.day} className="sec day"><header><h2>{new Date(`${d.day}T12:00`).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' })}</h2></header>{d.recap && <div className="card pad recap"><Md text={d.recap.body} /></div>}<Entries list={d.entries} /></section>)}
+    {days.length >= 7 && !end && <Button icon={L.History} onClick={more}>Earlier days</Button>}</div>
+}
 export function Reports() {
   const list = useApi<any[]>('/api/reports', ['reports']).data, agents = useAgents(), [q, set] = useState('')
   if (!list || !agents) return <Loading />
   const show = list.filter(r => `${r.title} ${r.excerpt}`.toLowerCase().includes(q.toLowerCase())), unread = list.filter(r => !r.read_at)
-  return <div className="page"><Head title={say.log} sub="What the crew wrote for you to read.">{unread.length > 0 && <Button icon={L.CheckCheck} onClick={() => attempt(() => api('POST', '/api/attention/read', { keys: unread.map(r => `report:${r.id}`) }))}>Mark {unread.length} read</Button>}<input style={{ width: 220 }} value={q} onChange={e => set(e.target.value)} placeholder="Search reports" aria-label="Search reports" /></Head>
+  return <div className="page"><Head title={say.log} sub="What the crew wrote for you to read."><LogTabs on="reports" />{unread.length > 0 && <Button icon={L.CheckCheck} onClick={() => attempt(() => api('POST', '/api/attention/read', { keys: unread.map(r => `report:${r.id}`) }))}>Mark {unread.length} read</Button>}<input style={{ width: 220 }} value={q} onChange={e => set(e.target.value)} placeholder="Search reports" aria-label="Search reports" /></Head>
     <div className="card">{!show.length ? <Empty icon={L.FileText} title={q ? 'No report matches' : 'No reports yet'}>{!q && 'Agents file a report when a result is worth reading.'}</Empty> : show.map(r => { const a = agents.find(x => x.id === r.agent_id), I = KIND[r.kind] ?? L.FileText; return <Link key={r.id} to={`/reports/${r.id}`} className={`rep ${r.read_at ? '' : 'unread'}`}><span className="sq" style={r.kind === 'incident' ? { color: 'var(--bad)' } : undefined}><I size={17} /></span><div><h3>{r.title}</h3><p>{r.excerpt.replace(/[#*|`>-]+/g, ' ').replace(/\s+/g, ' ')}</p></div><div className="row muted" style={{ fontSize: 12.5, alignSelf: 'start' }}>{a && <Avatar agent={a} size={22} />}{ago(r.created_at)}</div></Link> })}</div></div>
 }
 export function ReportPage({ id }: { id: number }) {
@@ -23,7 +34,7 @@ export function ReportPage({ id }: { id: number }) {
   useEffect(() => { if (r && !r.read_at) void api('POST', '/api/attention/read', { keys: [`report:${id}`] }).catch(() => {}) }, [r?.id])
   if (error) return <div className="page"><Empty icon={L.FileText} title="This report does not exist" action={<Button onClick={() => go('/reports')}>All reports</Button>} /></div>
   if (!r) return <Loading />
-  return <div className="page" style={{ maxWidth: 820 }}><Head back={['/reports', say.log]} title={r.title} sub={<span className="facts">{a && <Link to={`/team/${a.id}`} className="row"><Avatar agent={a} size={20} />{a.name}</Link>}{when(r.created_at)}{r.task_id && <Link to={`/tasks/${r.task_id}`}>T-{r.task_id}</Link>}</span>}>{r.task_id && <Button icon={L.CornerDownRight} onClick={() => go(`/board/new?title=${encodeURIComponent(`Follow up: ${r.title}`)}${a ? `&agent=${a.id}` : ''}`)}>Follow up</Button>}<Button kind="quiet" icon={L.Trash2} title="Delete this report" onClick={async () => { if (await confirm('Delete this report?', 'It cannot be brought back.', 'Delete')) { await attempt(() => api('DELETE', `/api/reports/${id}`)); go('/reports') } }} /></Head><Tiles metrics={r.metrics} /><Md text={r.body} /></div>
+  return <div className="page" style={{ maxWidth: 820 }}><Head back={['/reports', 'Reports']} title={r.title} sub={<span className="facts">{a && <Link to={`/team/${a.id}`} className="row"><Avatar agent={a} size={20} />{a.name}</Link>}{when(r.created_at)}{r.task_id && <Link to={`/tasks/${r.task_id}`}>T-{r.task_id}</Link>}</span>}>{r.task_id && <Button icon={L.CornerDownRight} onClick={() => go(`/board/new?title=${encodeURIComponent(`Follow up: ${r.title}`)}${a ? `&agent=${a.id}` : ''}`)}>Follow up</Button>}<Button kind="quiet" icon={L.Trash2} title="Delete this report" onClick={async () => { if (await confirm('Delete this report?', 'It cannot be brought back.', 'Delete')) { await attempt(() => api('DELETE', `/api/reports/${id}`)); go('/reports') } }} /></Head><Tiles metrics={r.metrics} /><Md text={r.body} /></div>
 }
 export function Files() {
   const { q } = useRoute(), s = useAppState(), [root, setRoot] = useLocal('files-root', ''), [tab, setTab] = useLocal<'files' | 'changes'>('files-tab', 'files'), path = q.get('path') ?? undefined, term = q.get('tab') === 'terminal'

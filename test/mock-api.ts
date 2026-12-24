@@ -22,6 +22,12 @@ function reply(body: any): Block[] {
       const id = /Then call review_task for (T-\d+)/.exec(prompt)![1], bad = /DRAFT ONLY/.test(prompt)
       return step === 0 ? crew('review_task', { task: id, verdict: bad ? 'reject' : 'accept', score: bad ? 40 : 88, reason: bad ? 'It is only a draft. Finish it.' : 'All criteria are met.' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: 'Reviewed.' }) : say('Review done.')
     }
+    if (/Call read_chronicle/.test(prompt)) {
+      const to = /From [\d: -]+ to ([\d-]+) ([\d:]+)\./.exec(JSON.stringify(msgs)), saw = /was asked: ([^|\\]*)/.exec(JSON.stringify(msgs))?.[1]?.trim()
+      const waits = /## Waiting for the captain now(.*?)## Chronicle/.exec(JSON.stringify(msgs))?.[1].match(/- [^(:]+/g)?.slice(0, 2).map(x => x.slice(2).trim()).join(' and ')
+      const log = (at: string) => crew('write_journal', { entries: [{ at, text: `The captain asked a session: ${saw ?? 'nothing'}` }], recaps: [{ day: to?.[1], body: `**The header is in review.** The site check found no errors.\n\nWaiting for you: ${waits || 'nothing'}.` }] })
+      return step === 0 ? crew('read_chronicle', {}) : step === 1 ? log('2020-01-01 10:00') : step === 2 ? log(`${to?.[1]} ${to?.[2]}`) : step === 3 ? crew('finish_task', { outcome: 'done', summary: 'The log is up to date.' }) : say('Written.')
+    }
     if (/runs in rounds/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: /round 3 of/.test(prompt) ? 'done' : 'again', summary: 'One more round of the loop.' }) : say('Round over.')
     if (/needs a draft first/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'done', summary: /Reviewer:/.test(prompt) || /Finish it/.test(prompt) ? 'Finished version.' : 'DRAFT ONLY' }) : say('Handed in.')
     if (/in its worktree/.test(prompt)) return step === 0 ? use('Write', { file_path: `${folder(body)}/made.txt`, content: 'made\n' }) : step === 1 ? crew('finish_task', { outcome: /successfully/.test(last) ? 'done' : 'failed', summary: last.slice(0, 200) }) : say('Done.')

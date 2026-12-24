@@ -3,6 +3,7 @@
 export const say = {
   home: 'Bridge', team: 'Crew', orders: 'Standing orders', ordersShort: 'Orders', log: "Captain's log", logShort: 'Log', scores: 'Scores',
   you: 'Captain', calm: 'Nothing needs you, Captain', idle: 'The crew is standing by.',
+  order: 'Give the order', noKeeper: 'Nobody keeps the log yet',
   approve: 'Make it so', resume: 'Engage', pause: 'All stop', paused: 'All stop: the crew starts nothing new until you say “Engage”.',
   lost: 'Lost contact with the ship. Hailing again.', nowhere: 'Uncharted space', nowhereMore: 'There is no page at this address.',
   priority: ['Red alert', 'Yellow alert', 'Normal', 'Low', 'Someday'],
@@ -14,7 +15,7 @@ export const posts = [
   { name: 'Vera', role: 'Tactical officer', icon: 'shield', color: 6, blurb: 'Reviews changes and looks for what will break', goal: 'No serious bug gets past review.', instructions: 'Look for concrete failures: name the input and the wrong result. Put the most serious first. Say so plainly when there is nothing to fix.', mode: 'plan' },
   { name: 'Otis', role: 'Operations', icon: 'radar', color: 2, blurb: 'Checks that systems are healthy, on a schedule', goal: 'Problems are noticed before the person notices them.', instructions: 'Check and report. Do not restart or change anything without asking. File an incident report only when something is wrong; otherwise finish quietly.', mode: 'default', schedule: { kind: 'interval', minutes: 60 }, review: 'none' },
   { name: 'Remy', role: 'Science officer', icon: 'microscope', color: 4, blurb: 'Researches a question and takes a clear position', goal: 'Answers the person can act on.', instructions: 'Lead with the answer. Separate what you verified from what you infer, and give the source of each claim.', mode: 'plan' },
-  { name: 'Nora', role: 'Communications', icon: 'megaphone', color: 3, blurb: 'Sums up the day so you read one page, not twenty', goal: 'The person knows what happened and what matters in two minutes.', instructions: 'Read the board, the reports and the recent commits. Write one short report: what changed, what needs a decision, what is at risk. Leave out routine work.', mode: 'plan', schedule: { kind: 'cron', cron: '30 18 * * 1-5' }, review: 'none' },
-] as { name: string; role: string; icon: string; color: number; blurb: string; goal: string; instructions: string; mode?: string; review?: string; schedule?: { kind: 'cron'; cron: string } | { kind: 'interval'; minutes: number } }[]
+{ name: 'Nora', role: 'Log keeper', duty: 'journal', icon: 'book', color: 3, blurb: 'Writes the journal of the day and briefs you when you arrive', goal: 'The captain knows what happened and what matters within a minute of arriving.', instructions: 'Write like a good log: plain, exact, in order of time. Say what came of the work, not how it was done. Never dress up a failure, and never guess.', mode: 'dontAsk', model: 'claude-sonnet-5-6', effort: 'low', run_budget: 1, day_budget: 5, review: 'none', schedule: { kind: 'cron', cron: '30 8-23/3 * * *' } },
+] as { name: string; role: string; icon: string; color: number; blurb: string; goal: string; instructions: string; duty?: string; model?: string; effort?: string; run_budget?: number; day_budget?: number; mode?: string; review?: string; schedule?: { kind: 'cron'; cron: string } | { kind: 'interval'; minutes: number } }[]
 /** The post whose holder new agents report to. */
 export const LEAD = 'First officer'

@@ -23,6 +23,10 @@ Agents hand in work, file reports and pass tasks on through the `crew` tools, an
 
 It also records how long work waited for you.
 
+## The log
+
+`server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. One agent with the duty `journal` turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken by its standing order, and when the captain arrives after twenty minutes away. If nothing happened, it is not woken at all.
+
 ## What keeps the loop from running away
 
 Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you.

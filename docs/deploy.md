@@ -1,6 +1,6 @@
 # Putting it on a server
 
-`ops/install.sh` builds the project, copies it to `/opt/lonevoyager` with its own Node, writes a systemd service and starts it. Run it again to update; settings and data stay.
+`ops/install.sh` builds the project, copies it to `/opt/lonevoyager` with its own Node, writes a systemd service and starts it. To update, get the new version, run `npm ci`, then `sudo ops/update.sh`; settings and data stay.
 
 ```bash
 npm ci

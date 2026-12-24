@@ -61,8 +61,16 @@ create table if not exists waits(
   id integer primary key autoincrement, key text not null, kind text not null, agent_id text, task_id integer, started_at integer not null, ended_at integer);
 create index if not exists waits_open on waits(key, ended_at);
 create table if not exists snoozes(key text primary key, until integer not null);
+create table if not exists journal(
+  id integer primary key autoincrement, at integer not null, day text not null, text text not null, agent_id text, created_at integer not null);
+create index if not exists journal_day on journal(day, at);
+create table if not exists recaps(day text primary key, body text not null, agent_id text, updated_at integer not null);
 create table if not exists settings(key text primary key, value text not null);
 `)
+
+// Columns that came later, for databases made before them.
+for (const [table, column, type] of [['agents', 'duty', "text not null default ''"]])
+  if (!db.prepare('select 1 from pragma_table_info(?) where name=?').get(table, column)) db.exec(`alter table ${table} add column ${column} ${type}`)
 
 type Row = Record<string, any>
 const cache = new Map<string, ReturnType<typeof db.prepare>>()

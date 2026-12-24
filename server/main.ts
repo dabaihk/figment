@@ -16,6 +16,7 @@ import * as files from './files.ts'
 import * as term from './term.ts'
 import * as stats from './stats.ts'
 import * as attention from './attention.ts'
+import * as journal from './journal.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
 
 const { Problem } = T
@@ -80,6 +81,10 @@ on('DELETE', '/api/queue/:n', c => { const r = one('select thread_id from queue 
 const poke = (id: string) => { try { T.thread(id).emit('state') } catch { /* gone */ } }
 
 on('GET', '/api/attention', () => attention.queue())
+on('POST', '/api/attend', () => journal.attend())
+on('GET', '/api/briefing', () => journal.briefing())
+on('GET', '/api/journal', c => journal.pages(c.q.get('before') ?? undefined))
+on('POST', '/api/journal/write', () => { const why = journal.keepLog('you'); if (why) throw new Problem(why, 409) })
 on('POST', '/api/attention/read', c => attention.markRead((c.body.keys ?? []).map(String), !!c.body.unread))
 on('POST', '/api/attention/snooze', c => attention.snooze(String(c.body.key), Number(c.body.minutes) || 60))
 on('POST', '/api/attention/caught-up', () => attention.caughtUp())
@@ -156,6 +161,7 @@ const server = createServer(async (req, res) => {
     if (!who) return send(res, 403, { error: 'A client certificate on the access list is needed.' })
     if (path.startsWith('/api/') && auth.crossSite(req)) return send(res, 403, { error: 'This request did not come from the site itself.' })
     if (path === '/api/raw') { const f = files.raw(need(url.searchParams.get('path'), 'path')); res.writeHead(200, { ...HEADERS, 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` }); return res.end(f.body) }
+    if (path === '/api/journal.md') { res.writeHead(200, { ...HEADERS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="captains-log.md"' }); return res.end(journal.markdown()) }
     if (path.startsWith('/api/')) {
       if (req.method !== 'GET' && (!auth.ownPage(req) || req.headers['x-lonevoyager'] !== '1')) return send(res, 403, { error: 'This request did not come from the site itself.' })
       for (const r of routes) {
