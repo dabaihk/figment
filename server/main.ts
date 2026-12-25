@@ -18,6 +18,7 @@ import * as stats from './stats.ts'
 import * as attention from './attention.ts'
 import * as journal from './journal.ts'
 import * as branches from './branches.ts'
+import * as faces from './faces.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
 
 const { Problem } = T
@@ -96,6 +97,11 @@ on('GET', '/api/agents', () => team.agents())
 on('POST', '/api/agents', c => team.saveAgent(undefined, c.body))
 on('PUT', '/api/agents/:id', c => team.saveAgent(c.p[0], c.body))
 on('POST', '/api/agents/:id/checkin', c => team.createCheckin(c.p[0], c.body.note ?? ''))
+on('GET', '/api/moods', () => faces.moods())
+on('GET', '/api/avatars', () => faces.faces())
+on('POST', '/api/avatars', c => faces.saveFace(undefined, c.body))
+on('PUT', '/api/avatars/:id', c => faces.saveFace(c.p[0], c.body))
+on('DELETE', '/api/avatars/:id', c => faces.dropFace(c.p[0]))
 on('GET', '/api/tasks', () => team.tasks(`t.status not in ('done','canceled') or t.updated_at > ?`, Date.now() - 14 * 86_400_000))
 on('POST', '/api/tasks', c => team.createTask(c.body))
 on('GET', '/api/tasks/:n', c => team.taskPage(Number(c.p[0])))
@@ -174,6 +180,12 @@ const server = createServer(async (req, res) => {
       }
       return send(res, 404, { error: 'No such address.' })
     }
+    const face = /^\/avatars\/([a-z0-9-]+)\/([a-z]+)$/.exec(path)
+    if (face) {
+      const f = faces.picture(face[1], face[2]); if (!f) return send(res, 404, { error: 'No such picture.' })
+      // An SVG opened by itself is a page of its own: it may run nothing and load nothing.
+      res.writeHead(200, { ...HEADERS, 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox", 'content-type': f.type, 'cache-control': url.searchParams.has('v') ? 'private, max-age=31536000, immutable' : 'no-cache' }); return res.end(f.body)
+    }
     const file = join(dist, normalize(path)), hit = file.startsWith(dist + '/') && existsSync(file) && statSync(file).isFile() ? file : join(dist, 'index.html')
     if (!existsSync(hit)) return send(res, 503, { error: 'The pages have not been built.' })
     res.writeHead(200, { ...HEADERS, 'content-type': TYPES[extname(hit)] ?? 'application/octet-stream', 'cache-control': path.startsWith('/assets/') ? 'private, max-age=31536000, immutable' : 'no-cache' })
@@ -229,7 +241,7 @@ function connect(ws: WebSocket) {
   ws.on('close', () => { clearInterval(beat); for (const f of [...watching.values(), ...terms.values()]) f() })
 }
 
-attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
+faces.handOut(); attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Lone Voyager on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)

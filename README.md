@@ -9,6 +9,7 @@ One person can run a whole ship, if the crew handles the routine and the captain
 - **Bridge.** You are briefed when you arrive: a recap of the day and what happened since you left. You give orders to agents, typed or spoken. Below that is one queue: what needs you, most important first, answered in place. Red alerts on top. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
 - **Sessions.** The engine room, seldom needed: every Claude Code session on the server, also those another program has open. Start, follow, queue follow-ups, steer, stop, plan, fork, answer permissions and questions. Steps, changes, files and a terminal sit beside the conversation. Chats need not be a line: ask something on the side while the main chat works, bring the answer back as a note or throw it away, fork from any point, or ask a question differently in a copy. Claude takes its own detours the same way, so their steps do not fill the main chat.
 - **Crew.** Agents with a post, a goal, a budget and someone they report to. A first officer can review the others' work before it reaches you.
+- **Faces.** Every agent has one, and it shows how things stand: working, bored without a task, confused while a question of theirs is unanswered, happy, worried, asleep. Nine people come with the site. Every picture can be replaced, and you can add people of your own.
 - **Board.** Every piece of work as a card, with unread marks, priority, dependencies, and loops that repeat until a condition holds.
 - **Standing orders.** What starts work without you: schedules, loops, events, hook calls, new commits, changed files.
 - **Captain's log and scores.** A log keeper writes a journal in order of time, with a recap for each day. Next to it are the reports the crew files, and how well each agent does: accepted, reliable, quality, within budget.
@@ -16,6 +17,8 @@ One person can run a whole ship, if the crew handles the routine and the captain
 | A session asking for permission | The crew |
 | --- | --- |
 | ![A session](docs/images/session.png) | ![The crew](docs/images/crew.png) |
+
+![One person in every mood](docs/images/faces.png)
 
 ## Try it
 

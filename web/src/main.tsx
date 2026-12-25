@@ -4,13 +4,14 @@ import * as L from 'lucide-react'
 import './styles.css'
 import { say } from './voice.ts'
 import { connect, go, listen, online, useLocal, useRoute, useStore } from './store.ts'
-import { Avatar, Button, Empty, Link, Overlays, useAgents, useAppState, type Icon } from './ui.tsx'
+import { Avatar, Button, Empty, Link, Overlays, useAgents, useAppState, useMoods, type Icon } from './ui.tsx'
 import { Guard } from './content.tsx'
 import { Home, useAttention } from './home.tsx'
 import { Threads, useThreads } from './threads.tsx'
 import { Board, TaskEditor, TaskPage } from './board.tsx'
 import { AgentEditor, AgentPage, Team } from './team.tsx'
 import { TriggerEditor, Triggers } from './triggers.tsx'
+import { FaceEditor, FacePage, Faces } from './faces.tsx'
 import { Performance } from './performance.tsx'
 import { applyTheme, Files, Journal, ReportPage, Reports, Settings } from './pages.tsx'
 
@@ -37,13 +38,14 @@ function App() {
     if (known.current && notify && document.hidden && Notification.permission === 'granted') for (const i of decide) if (!known.current.has(i.key)) { const n = new Notification(i.title, { body: i.line, tag: i.key, icon: '/icon.svg' }); n.onclick = () => { focus(); go(i.link) } }
     known.current = now
   }, [q])
+  const feel = useMoods().reload; useEffect(() => { const t = setInterval(() => { if (!document.hidden) feel() }, 60_000); return () => clearInterval(t) }, [feel]) // time alone makes them bored
   const on = owner(path); let page: ReactNode
   const [a, b, c] = parts
   if (!a) page = <Home />
   else if (a === 'threads') page = <Threads />
   else if (a === 'board') page = b === 'new' ? <TaskEditor /> : <Board />
   else if (a === 'tasks' && b) page = c === 'edit' ? <TaskEditor id={Number(b)} /> : <TaskPage key={b} id={Number(b)} />
-  else if (a === 'team') page = b === 'new' ? <AgentEditor /> : b ? c === 'edit' ? <AgentEditor id={b} /> : <AgentPage key={b} id={b} /> : <Team />
+  else if (a === 'team') page = b === 'faces' ? c === 'new' ? <FaceEditor key="new" /> : c ? parts[3] === 'edit' ? <FaceEditor key={c} id={c} /> : <FacePage key={c} id={c} /> : <Faces /> : b === 'new' ? <AgentEditor /> : b ? c === 'edit' ? <AgentEditor id={b} /> : <AgentPage key={b} id={b} /> : <Team />
   else if (a === 'triggers') page = b ? <TriggerEditor key={b} id={b === 'new' ? undefined : b} /> : <Triggers />
   else if (a === 'journal') page = <Journal />
   else if (a === 'reports') page = b ? <ReportPage key={b} id={Number(b)} /> : <Reports />

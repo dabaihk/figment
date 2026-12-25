@@ -31,6 +31,8 @@ export const config = {
   dataDir,
   /** Beside the data folder, not in it: agents may work here, and may not touch the data. */
   worktrees: resolve(env.LONEVOYAGER_WORKTREES ?? join(dirname(dataDir), `${basename(dataDir)}-worktrees`)),
+  /** Pictures of the crew that the captain added or replaced: a folder per person, a picture per mood. */
+  avatars: resolve(env.LONEVOYAGER_AVATARS ?? join(dirname(dataDir), `${basename(dataDir)}-avatars`)),
   appDir: resolve(import.meta.dirname, '..'),
   claudeDir: resolve(env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')),
   roots: (list(env.LONEVOYAGER_ROOTS).length ? list(env.LONEVOYAGER_ROOTS) : [homedir()]).map(p => resolve(p)),

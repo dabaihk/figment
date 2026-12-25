@@ -14,6 +14,7 @@ The running copy belongs to root and lies outside the folders agents work in, so
 | `/etc/lonevoyager/lonevoyager.env` | Settings, readable by root only. [The example](../ops/lonevoyager.env.example) explains each one. Restart the service after a change |
 | `/var/lib/lonevoyager` | The database |
 | `/var/lib/lonevoyager-worktrees` | Worktrees of agents that get one per task |
+| `/var/lib/lonevoyager-avatars` | Pictures of the crew that you added or replaced |
 | `journalctl -u lonevoyager` | The log |
 
 Put `ANTHROPIC_API_KEY` into the settings file, or sign in with a Claude Console account from the page itself.

@@ -1,0 +1,111 @@
+// The crew's faces. A person is a folder of pictures, one per mood. Those that come with the site are in dist/avatars;
+// the captain's own are in config.avatars and win over them, picture by picture.
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { extname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { config } from './config.ts'
+import { all, one, run, setSetting, setting } from './db.ts'
+import { changed } from './bus.ts'
+import { liveThreads, pendingAsks, Problem, thread } from './threads.ts'
+
+export const MOODS = ['calm', 'working', 'bored', 'confused', 'happy', 'worried', 'asleep'] as const
+export type Mood = (typeof MOODS)[number]
+const TYPES: Record<string, string> = { '.svg': 'image/svg+xml', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.avif': 'image/avif' }
+const shipped = join(import.meta.dirname, '../dist/avatars'), own = config.avatars
+const ID = /^[a-z0-9][a-z0-9-]{0,40}$/
+const MAX = 3_000_000
+type Card = { id: string; name: string; trait: string }
+
+const json = (file: string) => { try { return JSON.parse(readFileSync(file, 'utf8')) } catch { return undefined } }
+const crew = (): Card[] => json(join(shipped, 'faces.json')) ?? []
+/** The picture files of a person in one place, by mood. Files may also be put there by hand. */
+function pictures(dir: string) {
+  const out: Partial<Record<Mood, { file: string; at: number }>> = {}
+  if (!existsSync(dir)) return out
+  for (const f of readdirSync(dir)) {
+    const ext = extname(f).toLowerCase(), mood = f.slice(0, f.length - ext.length).toLowerCase() as Mood
+    if (TYPES[ext] && MOODS.includes(mood)) { const s = statSync(join(dir, f), { throwIfNoEntry: false }); if (s?.isFile() && s.mtimeMs > (out[mood]?.at ?? 0)) out[mood] = { file: join(dir, f), at: s.mtimeMs } }
+  }
+  return out
+}
+export function faces() {
+  const built = new Map(crew().map(c => [c.id, c])), mine = existsSync(own) ? readdirSync(own, { withFileTypes: true }).filter(e => e.isDirectory() && ID.test(e.name)).map(e => e.name) : []
+  return [...built.keys(), ...mine.filter(id => !built.has(id)).sort()].map(id => {
+    const card: Card = { id, name: id[0].toUpperCase() + id.slice(1), trait: '', ...built.get(id), ...json(join(own, id, 'person.json')) }
+    const base = built.has(id) ? pictures(join(shipped, id)) : {}, changes = pictures(join(own, id)), both = { ...base, ...changes }
+    return { id, name: String(card.name), trait: String(card.trait), shipped: built.has(id), moods: Object.fromEntries(Object.entries(both).map(([m, p]) => [m, `/avatars/${id}/${m}?v=${Math.round(p!.at)}`])), changed: Object.keys(changes) }
+  }).filter(f => f.moods.calm)
+}
+export function picture(id: string, mood: string) {
+  if (!ID.test(id) || !MOODS.includes(mood as Mood)) return
+  const p = pictures(join(own, id))[mood as Mood] ?? pictures(join(shipped, id))[mood as Mood]
+  return p && { body: readFileSync(p.file), type: TYPES[extname(p.file).toLowerCase()] }
+}
+
+/** Checks a data URL by its content, not by what it says it is. */
+function decode(data: string) {
+  const m = /^data:[\w/+.-]+(?:;charset=[\w-]+)?;base64,([A-Za-z0-9+/=]+)$/.exec(data)
+  if (!m) throw new Problem('That is not a picture.')
+  const b = Buffer.from(m[1], 'base64'), head = b.subarray(0, 12).toString('latin1')
+  if (b.length > MAX) throw new Problem('A picture may be up to 3 MB.', 413)
+  const ext = head.startsWith('\x89PNG') ? '.png' : head.startsWith('\xff\xd8\xff') ? '.jpg' : head.startsWith('GIF8') ? '.gif' : head.startsWith('RIFF') && head.endsWith('WEBP') ? '.webp' : /ftypavi[fs]$/.test(head) ? '.avif' : /^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*(<!DOCTYPE svg[^>]*>\s*)?<svg[\s>]/.test(b.toString('utf8')) ? '.svg' : ''
+  if (!ext) throw new Problem('Use a PNG, JPEG, WebP, AVIF, GIF or SVG picture.')
+  return { b, ext }
+}
+/** Saves a person. `pictures` maps a mood to a data URL, or to null for the picture it had before. */
+export function saveFace(id: string | undefined, body: { name?: unknown; trait?: unknown; pictures?: Record<string, unknown> }) {
+  const old = id ? faces().find(f => f.id === id) : undefined
+  if (id && !old) throw new Problem('That person does not exist.', 404)
+  const name = String(body.name ?? old?.name ?? '').trim().slice(0, 60), trait = String(body.trait ?? old?.trait ?? '').trim().slice(0, 200)
+  if (!name) throw new Problem('Give the person a name.')
+  const given = Object.entries(body.pictures ?? {}), put = given.filter(([, d]) => d !== null).map(([m, d]) => ({ m, ...decode(String(d)) }))
+  if (given.some(([m]) => !MOODS.includes(m as Mood))) throw new Problem('Unknown mood.')
+  if (!old && !put.some(p => p.m === 'calm')) throw new Problem('A person needs at least the calm picture.')
+  if (old && !old.shipped && body.pictures?.calm === null) throw new Problem('The calm picture stands in for every missing one, so it has to stay.')
+  if (!id) { const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'person', taken = new Set(faces().map(f => f.id)); id = base; for (let n = 2; taken.has(id) || existsSync(join(own, id)); n++) id = `${base}-${n}` }
+  const dir = join(own, id); mkdirSync(dir, { recursive: true, mode: 0o700 })
+  const clear = (m: string) => { for (const f of readdirSync(dir)) if (TYPES[extname(f).toLowerCase()] && f.slice(0, -extname(f).length).toLowerCase() === m) rmSync(join(dir, f)) }
+  const write = (file: string, b: Buffer | string) => { const tmp = join(dir, `.${randomUUID()}`); writeFileSync(tmp, b, { mode: 0o600 }); renameSync(tmp, join(dir, file)) }
+  for (const [m, d] of given) if (d === null) clear(m)
+  for (const p of put) { clear(p.m); write(p.m + p.ext, p.b) }
+  write('person.json', JSON.stringify({ name, trait }))
+  changed('avatars'); return faces().find(f => f.id === id)
+}
+/** Removes the captain's own person, or puts one that came with the site back as it was. */
+export function dropFace(id: string) {
+  const f = faces().find(x => x.id === id); if (!f) throw new Problem('That person does not exist.', 404)
+  rmSync(join(own, f.id), { recursive: true, force: true })
+  if (!f.shipped) { run(`update agents set face='' where face=?`, f.id); changed('agents') }
+  changed('avatars')
+}
+/** A face nobody wears yet, if there is one. */
+export const freeFace = () => { const worn = new Set(all('select face from agents where archived=0').map(a => a.face)); return faces().find(f => !worn.has(f.id))?.id ?? '' }
+/** Once: agents from before there were faces get one each. */
+export function handOut() {
+  if (setting('faces_given', false) || !crew().length) return
+  for (const a of all(`select id from agents where archived=0 and face='' order by created_at`)) run('update agents set face=? where id=?', freeFace(), a.id)
+  setSetting('faces_given', true)
+}
+
+// ---------------------------------------------------------------- how they feel
+const MIN = 60_000, HOUR = 60 * MIN
+const long = (ms: number) => ms < 48 * HOUR ? `${Math.round(ms / HOUR)} hours` : `${Math.round(ms / 24 / HOUR)} days`
+/** One mood per agent with its reason, read from the work alone. The first that applies wins. */
+export function moods(now = Date.now()) {
+  const asks = new Set(pendingAsks().map(a => thread(a.thread).agentId).filter(Boolean)), busy = new Set(liveThreads().filter(t => t.agentId && ['running', 'starting'].includes(t.state)).map(t => t.agentId))
+  const feel = (a: any): [Mood, string] => {
+    if (!a.enabled) return ['asleep', 'Off duty']
+    if (asks.has(a.id)) return ['confused', 'Asked you something and waits for the answer']
+    const work = one(`select title from tasks where agent_id=? and status='running' order by updated_at desc`, a.id)
+    if (work || busy.has(a.id)) return ['working', work ? `Working on “${work.title}”` : 'Working']
+    const stuck = one(`select t.title, r.outcome from tasks t left join runs r on r.id=(select max(id) from runs where task_id=t.id) where t.agent_id=? and t.status='blocked' order by t.priority, t.updated_at desc`, a.id)
+    if (stuck) return stuck.outcome === 'blocked' ? ['confused', `Cannot go on with “${stuck.title}” until you answer`] : ['worried', `“${stuck.title}” went wrong`]
+    const last = one(`select r.ended_at, r.status, r.verdict, t.title from runs r join tasks t on t.id=r.task_id where r.agent_id=? and r.ended_at is not null order by r.ended_at desc`, a.id)
+    if (last?.status === 'succeeded' && last.verdict !== 'rejected' && now - last.ended_at < 15 * MIN) return ['happy', `Just finished “${last.title}”`]
+    const next = one<{ n: number }>(`select count(*) n from tasks where agent_id=? and status='ready'`, a.id)!.n
+    if (next) return ['calm', `${next} up next`]
+    const free = now - Math.max(last?.ended_at ?? 0, a.updated_at)
+    return free > 2 * HOUR ? ['bored', `Nothing to do for ${long(free)}`] : ['calm', 'Standing by']
+  }
+  return Object.fromEntries(all('select id, enabled, updated_at from agents where archived=0').map(a => { const [mood, why] = feel(a); return [a.id, { mood, why }] }))
+}

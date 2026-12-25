@@ -22,7 +22,7 @@ const tag = (id: number) => `T-${id}`
 /** Tools that go with a duty, added by the module that knows the duty. */
 export const toolsFor: ((t: Thread) => any[])[] = []
 export const toolsForAll: ((t: Thread) => any[])[] = []
-const AGENT_FIELDS = ['name', 'role', 'duty', 'goal', 'instructions', 'icon', 'color', 'cwd', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
+const AGENT_FIELDS = ['name', 'role', 'duty', 'goal', 'instructions', 'icon', 'color', 'face', 'cwd', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
 const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
 export const agents = () => all('select * from agents where archived=0 order by created_at').map(agentOut)
 const agentOut = (a: any) => ({ ...a, allow: JSON.parse(a.allow), enabled: !!a.enabled, worktree: !!a.worktree })
@@ -34,6 +34,7 @@ export function saveAgent(id: string | undefined, body: any) {
   if (p.effort && !EFFORTS.includes(p.effort)) throw new Problem('Unknown effort level.')
   if (p.review && !['human', 'lead', 'none'].includes(p.review)) throw new Problem('Unknown review setting.')
   if (p.surface && !['decisions', 'results'].includes(p.surface)) throw new Problem('Unknown setting for what reaches you.')
+  if (p.face !== undefined) p.face = String(p.face).slice(0, 60)
   if (p.duty && p.duty !== 'journal') throw new Problem('Unknown duty.')
   if (p.duty === 'journal') { const k = one(`select id, name from agents where duty='journal' and archived=0 and id<>?`, id ?? ''); if (k) throw new Problem(`${k.name} already keeps the log.`) }
   if (p.context && !['fresh', 'continuous'].includes(p.context)) throw new Problem('Unknown context setting.')

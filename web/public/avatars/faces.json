@@ -1,0 +1,47 @@
+[
+  {
+    "id": "elena",
+    "name": "Elena",
+    "trait": "Calm under fire. Decides, then backs you up."
+  },
+  {
+    "id": "juno",
+    "name": "Juno",
+    "trait": "Radiant and quick. Fixes it before you ask."
+  },
+  {
+    "id": "mei",
+    "name": "Mei",
+    "trait": "Curious to the bone. Asks one more question."
+  },
+  {
+    "id": "freya",
+    "name": "Freya",
+    "trait": "Bold, bright, never misses a signal."
+  },
+  {
+    "id": "noor",
+    "name": "Noor",
+    "trait": "Quiet, exact, remembers everything."
+  },
+  {
+    "id": "vera",
+    "name": "Vera",
+    "trait": "Sharp eyes. Finds the crack before it breaks."
+  },
+  {
+    "id": "bruno",
+    "name": "Bruno",
+    "trait": "Gruff, patient, fixes it properly."
+  },
+  {
+    "id": "otto",
+    "name": "Otto",
+    "trait": "Has seen every failure once. Misses nothing."
+  },
+  {
+    "id": "pip",
+    "name": "Pip",
+    "trait": "Cheerful, quick, writes everything down."
+  }
+]

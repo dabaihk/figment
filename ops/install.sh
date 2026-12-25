@@ -21,7 +21,7 @@ node node_modules/typescript/bin/tsc -p .
 node node_modules/vite/bin/vite.js build --logLevel warn
 
 install -d -m 700 /etc/lonevoyager
-install -d -m 700 -o "$user" -g "$group" /var/lib/lonevoyager /var/lib/lonevoyager-worktrees
+install -d -m 700 -o "$user" -g "$group" /var/lib/lonevoyager /var/lib/lonevoyager-worktrees /var/lib/lonevoyager-avatars
 f=/etc/lonevoyager/lonevoyager.env
 if [ ! -e $f ]; then
   install -m 600 ops/lonevoyager.env.example $f

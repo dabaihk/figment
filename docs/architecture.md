@@ -31,6 +31,12 @@ It also records how long work waited for you.
 
 `server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. One agent with the duty `journal` turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken by its standing order, and when the captain arrives after twenty minutes away. If nothing happened, it is not woken at all.
 
+## Faces
+
+A person is a folder with one picture per mood: `calm`, `working`, `bored`, `confused`, `happy`, `worried`, `asleep`. Only `calm` is needed; it stands in for the others. Agents name the person they look like. `server/faces.ts` reads each agent's mood from the work alone, so nothing has to be kept up to date.
+
+The pictures that come with the site are drawn by code: `node art/crew.ts` writes them to `web/public/avatars`. A person there is a set of shapes and a mood is a set of numbers, so a new mood or person is a few lines. The captain's own pictures are kept apart, in the folder `LONEVOYAGER_AVATARS`, and win over these one by one. They come from the page under **Crew > Faces**, or are put there by hand as `<person>/<mood>.png` (also JPEG, WebP, AVIF, GIF, SVG).
+
 ## What keeps the loop from running away
 
 Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you.

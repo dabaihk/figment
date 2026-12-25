@@ -25,7 +25,7 @@ export function performance(days = 30) {
     const weight = used.reduce((s, k) => s + WEIGHTS[k], 0)
     const grade = ended.length >= MIN_RUNS && weight ? Math.round(100 * used.reduce((s, k) => s + parts[k]! * WEIGHTS[k], 0) / weight) : null
     return {
-      id: a.id, name: a.name, role: a.role, icon: a.icon, color: a.color, runs: ended.length, judged: judged.length, rated: rated.length, parts, grade,
+      id: a.id, name: a.name, role: a.role, icon: a.icon, color: a.color, face: a.face, runs: ended.length, judged: judged.length, rated: rated.length, parts, grade,
       cost: mine.reduce((s, r) => s + r.cost, 0), costPerRun: mean(ended.map(r => r.cost)), minutes: median(ended.map(r => (r.ended_at - r.started_at) / 60_000)),
       reports: one<{ n: number }>('select count(*) n from reports where agent_id=? and created_at>=?', a.id, since)!.n,
       daily: daysList.map(d => { const x = ended.filter(r => day(r.started_at) === d); return { day: d, good: x.filter(r => r.status === 'succeeded' && r.outcome !== 'blocked' && r.verdict !== 'rejected').length, bad: x.filter(r => r.status !== 'succeeded' || r.outcome === 'blocked' || r.verdict === 'rejected').length, cost: x.reduce((s, r) => s + r.cost, 0) } }),
