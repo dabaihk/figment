@@ -109,8 +109,8 @@ export function moods(now = Date.now()) {
   const feel = (a: any): [Mood, string] => {
     if (!a.enabled) return ['asleep', 'Off duty']
     if (asks.has(a.id)) return ['confused', 'Asked you something and waits for the answer']
-    const work = one(`select title from tasks where agent_id=? and status='running' order by updated_at desc`, a.id)
-    if (work || busy.has(a.id)) return ['working', work ? `Working on “${work.title}”` : 'Working']
+    const at = all(`select title from tasks where agent_id=? and status='running' order by updated_at desc`, a.id), work = at[0]
+    if (work || busy.has(a.id)) return ['working', work ? `Working on “${work.title}”${at.length > 1 ? ` and ${at.length - 1} more` : ''}` : 'Working']
     const stuck = one(`select t.title, r.outcome from tasks t left join runs r on r.id=(select max(id) from runs where task_id=t.id) where t.agent_id=? and t.status='blocked' order by t.priority, t.updated_at desc`, a.id)
     if (stuck) return stuck.outcome === 'blocked' ? ['confused', `Cannot go on with “${stuck.title}” until you answer`] : ['worried', `“${stuck.title}” went wrong`]
     const last = one(`select r.ended_at, r.status, r.verdict, t.title from runs r join tasks t on t.id=r.task_id where r.agent_id=? and r.ended_at is not null order by r.ended_at desc`, a.id)

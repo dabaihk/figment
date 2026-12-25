@@ -2,7 +2,8 @@
 // open in another program such as the desktop app (then it is followed read-only), or at rest on disk.
 import { query, renameSession, type Options, type PermissionResult, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
-import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
+import { cpus, freemem, totalmem } from 'node:os'
 import { EventEmitter } from 'node:events'
 import { join, sep } from 'node:path'
 import { childEnv, config } from './config.ts'
@@ -404,11 +405,22 @@ export class Thread extends EventEmitter {
 }
 const appName = (a: string) => a.includes('desktop') ? 'the Claude desktop app' : a.includes('vscode') ? 'VS Code' : 'another Claude Code window'
 
+// ---------------------------------------------------------------- how much runs side by side
+export const freeMemory = () => { try { return Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))![1]) * 1024 } catch { return freemem() } }
+/** Every session is a Claude process of its own. Their number follows the machine unless the captain fixed one, and some places are kept for the captain. */
+export function capacity() {
+  const auto = Math.max(6, cpus().length * 4), max = setting('max_live', 0) || config.maxLive || auto
+  return { max, crew: Math.min(max, setting('max_crew', 0) || config.maxTeamRuns || Math.max(1, max - 2)), auto }
+}
+export const lowMemory = () => freeMemory() < (config.keepFree || Math.max(900e6, totalmem() / 10))
+const idleOnes = () => liveThreads().filter(t => t.idle(0)).sort((a, b) => a.lastTouched() - b.lastTouched())
+/** Whether one more may start now, counting the idle ones as free: they close for it, and open again when needed. */
+export const hasRoom = () => { const idle = idleOnes().length; return liveThreads().length - idle < capacity().max && (!lowMemory() || idle > 0) }
 async function makeRoom() {
-  const live = liveThreads()
-  if (live.length < config.maxLive) return
-  const idle = live.filter(t => t.idle(0)).sort((a, b) => a.lastTouched() - b.lastTouched())[0]
-  if (!idle) throw new Problem(`All ${config.maxLive} session slots are working. Stop one, or wait for it to finish.`, 429)
+  const { max } = capacity(), full = liveThreads().length >= max
+  if (!full && !lowMemory()) return
+  const idle = idleOnes()[0]
+  if (!idle) throw new Problem(full ? `All ${max} sessions are busy. Stop one, or allow more under Settings.` : 'This server is short of memory, so nothing new starts. Stop a session, or wait for one to finish.', 429)
   void idle.close()
 }
 export function thread(id: string): Thread {

@@ -28,7 +28,7 @@ if [ ! -e $f ]; then
   set_() { v=$(printf %s "$2" | sed 's/[&|\\]/\\&/g'); sed -i "s|^$1=.*|$1=$v|" $f; }
   set_ FIGMENT_ROOTS "${FIGMENT_ROOTS:-$home}"; set_ FIGMENT_PORT "${FIGMENT_PORT:-8790}"
   set_ FIGMENT_HOSTNAME "${FIGMENT_HOSTNAME:-}"; set_ FIGMENT_CERTS "${FIGMENT_CERTS:-}"; set_ FIGMENT_TITLE "${FIGMENT_TITLE:-Figment}"
-  for k in MAX_LIVE MAX_TEAM_RUNS DEFAULT_CWD SESSIONS; do v=FIGMENT_$k; [ -z "${!v:-}" ] || set_ $v "${!v}"; done
+  for k in KEEP_FREE_MB DEFAULT_CWD SESSIONS; do v=FIGMENT_$k; [ -z "${!v:-}" ] || set_ $v "${!v}"; done
 fi
 port=$(sed -n "s/^${p}_PORT=//p" $f)
 

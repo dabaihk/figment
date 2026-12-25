@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs'
 import { execFile } from 'node:child_process'
 import { extname, join, normalize } from 'node:path'
-import { cpus, freemem, loadavg, totalmem, hostname, userInfo } from 'node:os'
+import { cpus, loadavg, totalmem, hostname, userInfo } from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { childEnv, config } from './config.ts'
@@ -49,13 +49,12 @@ const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Mi
 on('GET', '/api/state', async c => ({
   who: c.who, account: await readAccount(), limits: setting('limits', {}), paused: setting('paused', false), mission: setting('mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
   models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: config.defaultCwd, asks: T.pendingAsks(), live: team.liveRuns(), spend: stats.spend(),
-  slots: { used: T.liveThreads().length, max: config.maxLive, team: config.maxTeamRuns }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - available() / totalmem() },
+  slots: { used: T.liveThreads().length, ...T.capacity(), working: team.liveRuns().length, low: T.lowMemory(), chosen: { max: setting('max_live', 0), crew: setting('max_crew', 0) } }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - T.freeMemory() / totalmem() },
   folders: [...new Set(T.listThreads().map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
-const available = () => { try { return Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))![1]) * 1024 } catch { return freemem() } }
 on('POST', '/api/account/check', () => readAccount(true).then(v => { changed('account'); return v }))
 on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${claude} auth login --console`))
-on('PUT', '/api/settings', c => { if (c.body.paused !== undefined) team.setPaused(!!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { setSetting('mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
+on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(!!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { setSetting('mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
 on('GET', '/api/threads', () => T.listThreads())
 on('POST', '/api/threads', async c => { const t = await T.startThread({ ...pickStart(c.body), human: true, cwd: files.allowed(c.body.cwd || config.defaultCwd) }); return { id: t.id } })

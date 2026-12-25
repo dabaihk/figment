@@ -9,7 +9,7 @@ import { startMock } from './mock-api.ts'
 export const HOST = 'crew.test', EDGE = 'edge-token-for-tests', CERT = 'aa'.repeat(32), LOCAL = 'local-token-for-tests'
 const sha = (t: string) => createHash('sha256').update(t).digest('hex')
 /** `old` gives the settings the names from before Figment. */
-export async function boot(port: number, keep?: string, old = false) {
+export async function boot(port: number, keep?: string, old = false, more: Record<string, string> = {}) {
   const dir = keep ?? mkdtempSync(join(tmpdir(), 'figment-test-')), work = join(dir, 'work')
   mkdirSync(join(dir, 'claude'), { recursive: true }); mkdirSync(join(work, 'private'), { recursive: true })
   if (!keep || !execFileSync('ls', ['-A', work]).toString().includes('.git')) {
@@ -20,7 +20,7 @@ export async function boot(port: number, keep?: string, old = false) {
   const mock = await startMock(port + 1)
   const { CLAUDE_CONFIG_DIR: _, ...env } = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|LONEVOYAGER|FIGMENT)/.test(k))) as any
   const p = spawn(process.execPath, ['--no-warnings', join(import.meta.dirname, '../server/main.ts')], { stdio: ['ignore', 'inherit', 'inherit'], env: { ...env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, 'claude'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port + 1}`, ANTHROPIC_API_KEY: 'mock-key', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
-    ...Object.fromEntries(Object.entries({ FIGMENT_PORT: String(port), FIGMENT_DATA: join(dir, 'data'), FIGMENT_ROOTS: work, FIGMENT_HOSTNAME: HOST, FIGMENT_EDGE_SHA256: sha(EDGE), FIGMENT_CERTS: `${CERT}=tester`, FIGMENT_LOCAL_SHA256: sha(LOCAL), FIGMENT_MAX_LIVE: '4', FIGMENT_MAX_TEAM_RUNS: '2' }).map(([k, v]) => [old ? k.replace('FIGMENT', 'LONEVOYAGER') : k, v])) } })
+    ...Object.fromEntries(Object.entries({ FIGMENT_PORT: String(port), FIGMENT_DATA: join(dir, 'data'), FIGMENT_ROOTS: work, FIGMENT_HOSTNAME: HOST, FIGMENT_EDGE_SHA256: sha(EDGE), FIGMENT_CERTS: `${CERT}=tester`, FIGMENT_LOCAL_SHA256: sha(LOCAL), FIGMENT_MAX_LIVE: '4', FIGMENT_MAX_TEAM_RUNS: '2', ...more }).map(([k, v]) => [old ? k.replace('FIGMENT', 'LONEVOYAGER') : k, v])) } })
   const base = `http://127.0.0.1:${port}`
   const api = async (method: string, path: string, body?: any, headers: Record<string, string> = {}) => {
     const r = await fetch(base + path, { method, headers: { authorization: `Bearer ${LOCAL}`, 'x-figment': '1', ...headers }, body: body === undefined ? undefined : JSON.stringify(body) })

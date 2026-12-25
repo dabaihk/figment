@@ -11,7 +11,7 @@ import { all, insert, one, run, setting, setSetting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
 import { taskMoved } from './attention.ts'
 import { allowed } from './files.ts'
-import { extensions, liveThreads, Problem, startThread, thread, MODES, EFFORTS, type Thread, type TurnResult } from './threads.ts'
+import { capacity, extensions, hasRoom, Problem, startThread, thread, MODES, EFFORTS, type Thread, type TurnResult } from './threads.ts'
 
 export const STATUSES = ['inbox', 'ready', 'running', 'blocked', 'review', 'done', 'canceled'] as const
 type Status = (typeof STATUSES)[number]
@@ -52,7 +52,7 @@ export function saveAgent(id: string | undefined, body: any) {
   if (p.reports_to === '') p.reports_to = null
   const now = Date.now()
   if (id) { const before = agentById(id); update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name) }
-  else { id = randomUUID().slice(0, 8); insert('agents', { id, ...p, created_at: now, updated_at: now }) }
+  else { id = randomUUID().slice(0, 8); insert('agents', { id, max_parallel: 0, ...p, created_at: now, updated_at: now }) }
   changed('agents'); void dispatch()
   return agentById(id)
 }
@@ -157,6 +157,7 @@ function standing(a: any) {
 - Use the crew tools: file_report for a result a person will read, create_task to hand work to another agent or to propose follow-up work, record_metric for a number worth tracking.
 - Use side_chat for detours whose steps do not matter later: lookups, trial and error, logs, deployments. It keeps your own conversation short.
 - If only the person can decide something, ask with AskUserQuestion. They may take a while to answer.
+- Other sessions may work in the same folder at the same time, also some that started after you. Change only what your task needs. Never stash, reset, switch branches or discard changes that are not yours, and when you commit, name your own files.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
   ].filter(Boolean).join('\n\n')
 }
@@ -188,9 +189,9 @@ export const automaticToday = () => { const d = new Date(); d.setHours(0, 0, 0, 
 export const overLimit = () => dayLimit() > 0 && automaticToday() >= dayLimit()
 
 // ---------------------------------------------------------------- dispatcher
-type Live = { runId: number; taskId: number; agent: any; thread: Thread; finish?: { outcome: string; summary: string }; made: number; timer?: NodeJS.Timeout; off: () => void }
+type Live = { since: number; runId: number; taskId: number; agent: any; thread: Thread; finish?: { outcome: string; summary: string }; made: number; timer?: NodeJS.Timeout; off: () => void }
 const live = new Map<number, Live>()
-export const liveRuns = () => [...live.values()].map(l => ({ run: l.runId, task: l.taskId, agent: l.agent.id, thread: l.thread.id }))
+export const liveRuns = () => [...live.values()].map(l => ({ run: l.runId, task: l.taskId, agent: l.agent.id, thread: l.thread.id, since: l.since }))
 let busy = false, again = false
 export async function dispatch() {
   if (busy) { again = true; return }
@@ -199,15 +200,21 @@ export async function dispatch() {
     do { again = false; await round() } while (again)
   } finally { busy = false }
 }
+/** One long conversation and the log are written by one hand. Everything else runs side by side, each task in a session of its own. */
+const atOnce = (a: any) => a.context === 'continuous' || a.duty === 'journal' ? 1 : a.max_parallel || Infinity
 async function round() {
   if (setting('paused', false) || overLimit()) return
   for (const t of tasks(`t.status='ready' and t.agent_id is not null and t.not_before<=?`, Date.now())) {
-    if (live.size >= config.maxTeamRuns) return
+    // A run that waits for the captain does not hold up the others.
+    if ([...live.values()].filter(l => l.thread.state !== 'waiting').length >= capacity().crew || !hasRoom()) return
+    // What is under way may still spend its whole budget, so that counts as spent.
+    const may = (runs: Live[]) => runs.reduce((n, l) => n + l.agent.run_budget, 0)
+    if (live.size && dayLimit() > 0 && automaticToday() + may([...live.values()]) >= dayLimit()) return
     const a = one('select * from agents where id=? and enabled=1 and archived=0', t.agent_id)
-    if (!a || [...live.values()].filter(l => l.agent.id === a.id).length >= Math.max(1, a.max_parallel)) continue
-    if (a.day_budget > 0 && spentToday(a.id) >= a.day_budget) continue
+    const own = a ? [...live.values()].filter(l => l.agent.id === a.id) : []
+    if (!a || own.length >= atOnce(a)) continue
+    if (a.day_budget > 0 && spentToday(a.id) + may(own) >= a.day_budget) continue
     if (t.depends.length && one<{ n: number }>(`select count(*) n from tasks where id in (${t.depends.map(Number).join(',')}) and status not in ('done','canceled')`)!.n) continue
-    if (liveThreads().filter(x => !x.idle(0)).length >= config.maxLive) return
     await begin(t, agentOut(a))
   }
 }
@@ -240,7 +247,7 @@ async function begin(t: any, a: any) {
     th ??= await startThread({ cwd, prompt: assignment(t, a), title: `${tag(t.id)} ${t.title}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
     update('runs', 'id', runId, { thread_id: th.id }); update('agents', 'id', a.id, { thread_id: th.id })
     const onTurn = (r: TurnResult) => ended(l, r)
-    const l: Live = { runId, taskId: t.id, agent: a, thread: th, made: 0, off: () => th!.off('turn', onTurn) }
+    const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, off: () => th!.off('turn', onTurn) }
     th.on('turn', onTurn)
     if (a.timeout_min > 0) l.timer = setTimeout(() => { l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop() }, a.timeout_min * 60_000)
     live.set(runId, l)
@@ -359,6 +366,8 @@ function crewTools(t: Thread) {
 }
 
 export function startTeam() {
+  // Once: agents took one task at a time because the form said so. Now 0 stands for as many as fit.
+  if (!setting('side_by_side', false)) { run('update agents set max_parallel=0 where max_parallel=1'); setSetting('side_by_side', true) }
   extensions.spent = usd => setSetting(dayKey(), setting(dayKey(), 0) + usd)
   extensions.mcp = t => ({ crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: crewTools(t) as any, alwaysLoad: true } as any) })
   // Runs that were under way when the service stopped cannot be picked up mid-turn.

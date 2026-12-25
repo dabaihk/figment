@@ -9,6 +9,7 @@ const old = Object.keys(process.env).some(k => k.startsWith('LONEVOYAGER_')) && 
 const env: Record<string, string | undefined> = old ? Object.fromEntries(Object.entries(process.env).map(([k, v]) => [k.replace(/^LONEVOYAGER_/, 'FIGMENT_'), v])) : process.env
 const list = (v: string | undefined) => (v ?? '').split(',').map(s => s.trim()).filter(Boolean)
 const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) ? Number(v) : d)
+const fixed = (v: string | undefined, example: number) => (num(v, example) === example ? 0 : num(v, 0))
 
 /** The Claude Code program that comes with the Agent SDK for this platform. */
 function bundled() {
@@ -45,10 +46,12 @@ export const config = {
   defaultCwd: resolve(env.FIGMENT_DEFAULT_CWD ?? list(env.FIGMENT_ROOTS)[0] ?? homedir()),
   /** List only the sessions in the folders above. */
   onlyRoots: env.FIGMENT_SESSIONS === 'roots',
-  /** Claude processes alive at once. Each takes roughly 200 MB. */
-  maxLive: num(env.FIGMENT_MAX_LIVE, 4),
-  /** Of those, how many the agent team may use. */
-  maxTeamRuns: num(env.FIGMENT_MAX_TEAM_RUNS, 2),
+  /** Memory in MB that sessions leave free. 0: a tenth of the machine's, at least 900. */
+  keepFree: num(env.FIGMENT_KEEP_FREE_MB, 0) * 1e6,
+  /** Claude processes alive at once, for who fixed a number here. Otherwise Settings > Parallel work decides. 4 and 2 only came with the example file. */
+  maxLive: fixed(env.FIGMENT_MAX_LIVE, 4),
+  /** Of those, how many the crew may use. */
+  maxTeamRuns: fixed(env.FIGMENT_MAX_TEAM_RUNS, 2),
   idleMinutes: num(env.FIGMENT_IDLE_MINUTES, 15),
   timezone: env.FIGMENT_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   claudePath: env.FIGMENT_CLAUDE || bundled(),

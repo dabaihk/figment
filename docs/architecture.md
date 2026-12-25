@@ -37,9 +37,15 @@ A person is a folder with one picture per mood: `calm`, `working`, `bored`, `con
 
 The people that come with the site are in `web/public/avatars`, with their names in `faces.json`; `portrait` and `sheet` go with each. The captain's own pictures are kept apart, in the folder `FIGMENT_AVATARS`, and win over these one by one. They come from the page under **Crew > Faces**, or are put there by hand as `<person>/<mood>.png` (also JPEG, WebP, AVIF, GIF, SVG).
 
+## Side by side
+
+Every session is a Claude process of its own, and so is every task the crew carries out. How many run at once follows the machine: four for each processor core, two of them kept for the captain, and none that would leave less than a tenth of the memory. Settings > Parallel work changes the numbers. An agent takes as many tasks as fit, unless it keeps one long conversation or writes the log. A run that waits for the captain does not count towards the crew's share.
+
+Tasks of one agent may meet in one folder. Agents are told so; with "Own worktree for each task" they cannot get in each other's way at all.
+
 ## What keeps the loop from running away
 
-Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you.
+Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once. What runs may still spend is counted as spent before another starts; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you.
 
 ## Sessions that another program has open
 
