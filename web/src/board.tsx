@@ -5,6 +5,7 @@ import { Avatar, Button, confirm, Empty, Field, Head, Link, Loading, Menu, PRIOR
 import { Md } from './content.tsx'
 import { say } from './voice.ts'
 import { FollowUp } from './followup.tsx'
+import { plain } from '../../server/plain.ts'
 
 const COLS = ['inbox', 'ready', 'running', 'blocked', 'review', 'done']
 const save = (id: number, p: any) => attempt(() => api('PUT', `/api/tasks/${id}`, p))
@@ -13,7 +14,7 @@ export function Board() {
   if (!data || !agents) return <Loading />
   const list = data.filter(t => (routine || t.kind === 'task' || t.status === 'blocked') && (!who || t.agent_id === who) && (!unread || t.unread))
   const Card = (t: Task) => { const a = agents.find(x => x.id === t.agent_id); return <a key={t.id} href={`/tasks/${t.id}`} className={`tcard ${t.status}`} draggable onDragStart={e => { e.dataTransfer.setData('text/plain', String(t.id)); e.dataTransfer.effectAllowed = 'move' }} onClick={e => { if (e.metaKey || e.ctrlKey) return; e.preventDefault(); go(`/tasks/${t.id}`) }}>
-    <h3 style={t.unread ? { fontWeight: 720 } : undefined}>{t.unread ? <span className="dot" style={{ display: 'inline-block', background: 'var(--run)', marginRight: 7, verticalAlign: 1 }} title="Unread" /> : null}{t.title}</h3>{t.summary && ['review', 'blocked', 'done'].includes(t.status) && <p>{t.summary}</p>}
+    <h3 style={t.unread ? { fontWeight: 720 } : undefined}>{t.unread ? <span className="dot" style={{ display: 'inline-block', background: 'var(--run)', marginRight: 7, verticalAlign: 1 }} title="Unread" /> : null}{t.title}</h3>{t.summary && ['review', 'blocked', 'done'].includes(t.status) && <p>{plain(t.summary)}</p>}
     <footer>{a ? <Avatar agent={a} size={22} state={t.status === 'running' ? 'running' : undefined} /> : <span><L.UserRoundPlus size={14} />Unassigned</span>}{t.priority < 2 && <span className={`urgent p${t.priority}`}><L.ChevronsUp size={14} />{PRIORITY[t.priority]}</span>}{t.loop_max > 0 && <span title="Runs in rounds"><L.Repeat size={13} />{t.iteration}/{t.loop_max}</span>}{t.depends.length > 0 && t.status !== 'done' && <span title={`Waits for ${t.depends.map(d => `T-${d}`).join(', ')}`}><L.Link2 size={13} />{t.depends.length}</span>}{t.reports > 0 && <span title="Reports"><L.FileText size={13} />{t.reports}</span>}{t.comments > 0 && <span title="Comments"><L.MessageSquare size={13} />{t.comments}</span>}<span style={{ marginLeft: 'auto' }}>{ago(t.updated_at)}</span></footer></a> }
   return <div className="page" style={{ maxWidth: 'none' }}><Head title="Board" sub="Every piece of work, from idea to accepted. Drag a card to move it.">
     <Button small={false} kind={unread ? 'main' : 'plain'} icon={L.Mail} onClick={() => setUnread(!unread)}>Unread</Button><Select title="Agent" value={who} onChange={setWho} options={[['', 'All agents'], ...agents.filter(a => !a.duty).map(a => [a.id, a.name] as [string, string])]} /><Button kind="main" icon={L.Plus} onClick={() => go('/board/new')}>New task</Button></Head>

@@ -1,0 +1,2 @@
+/** The words of a Markdown text on one line, for places too small to format it. */
+export const plain = (text: string, max = 240) => text.replace(/```[^\n]*\n?/g, '').replace(/!?\[([^\]]*)\]\([^)\s]*\)/g, '$1').replace(/^\s*(?:#{1,6}|>|[-*+]|\|)\s+/gm, '').replace(/^[\s|:-]+$/gm, '').replace(/\*\*|`|(?<!\w)\*(?=\S)|(?<=\S)\*(?!\w)/g, '').replace(/\s+\|(?=\s|$)/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max)

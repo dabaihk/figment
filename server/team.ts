@@ -303,7 +303,8 @@ function ended(l: Live, r: TurnResult) {
   update('runs', 'id', l.runId, { status: outcome === 'failed' ? 'failed' : outcome === 'stopped' ? 'stopped' : 'succeeded', ended_at: Date.now(), outcome, summary, error: r.ok ? '' : r.error })
   // Let the final words reach the transcript, then free the slot.
   setTimeout(() => { if (l.thread.state === 'ready' && ![...live.values()].some(x => x.thread === l.thread)) void l.thread.close(); void dispatch() }, 1500)
-  if (t.status === 'running') {
+  // Only the last run moves the task; an earlier one may end late. What the last run hands in counts even if the task was marked as blocked meanwhile.
+  if (t.last_run === l.runId && (t.status === 'running' || (t.status === 'blocked' && l.finish && outcome !== 'stopped'))) {
     if (outcome === 'failed' || outcome === 'blocked' || outcome === 'stopped') {
       if (r.error && !l.finish) comment(t.id, 'figment', `The run ended with an error: ${r.error}`)
       setStatus(t.id, t.kind === 'review' ? 'canceled' : 'blocked')
@@ -434,6 +435,14 @@ export function leave() { for (const l of [...live.values()]) if (l.finish) ende
 export function startTeam() {
   // Once: agents took one task at a time because the form said so. Now 0 stands for as many as fit.
   if (!setting('side_by_side', false)) { run('update agents set max_parallel=0 where max_parallel=1'); setSetting('side_by_side', true) }
+  // Once: work that was handed in as done, but stayed blocked because an earlier run of it ended late.
+  if (!setting('late_ends', false)) {
+    for (const t of tasks(`t.status='blocked' and t.kind='task'`)) {
+      const [last, ...before] = all('select outcome, verdict from runs where task_id=? order by id desc', t.id)
+      if (last?.outcome === 'done' && !last.verdict && before.some(r => r.outcome === 'stopped')) setStatus(t.id, 'review')
+    }
+    setSetting('late_ends', true)
+  }
   extensions.spent = usd => setSetting(dayKey(), setting(dayKey(), 0) + usd)
   extensions.mcp = t => ({ crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: crewTools(t) as any, alwaysLoad: true } as any) })
   // Runs that were under way when the service stopped go on in the same session, with their next turn.

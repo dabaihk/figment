@@ -50,7 +50,7 @@ Four modules stand on the two layers. They use them through a few openings and a
 
 `server/attention.ts` alone decides:
 
-- **Decide.** Something stands still until you answer: permissions, questions, plans, reviews, blocked work, approvals in a workflow. Always shown.
+- **Decide.** Something stands still until you answer: permissions, questions, plans, reviews, blocked work, approvals in a workflow. Always shown. Only the last run of a task says how it stands; an earlier one may end late.
 - **Read.** Messages to you, workflows you started, results of tasks you created, urgent ones, and those of agents set to show every result. Shown until read.
 - **Loop.** The rest: hand-offs, a lead's reviews, retries, check-ins, routine results. Counted, never shown as an item.
 

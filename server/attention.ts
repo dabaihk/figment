@@ -5,6 +5,7 @@
 import { all, one, run, update } from './db.ts'
 import { bus, changed } from './bus.ts'
 import { own, setOwn } from './projects.ts'
+import { plain } from './plain.ts'
 import { needless, pendingAsks, projectOfThread, thread } from './threads.ts'
 
 const now = () => Date.now()
@@ -41,26 +42,26 @@ export function queue(project: string) {
   for (const t of all(`select t.*, r.summary, r.thread_id, r.error from tasks t left join runs r on r.id=(select max(id) from runs where task_id=t.id) where t.project=? and (t.status in ('review','blocked') or (t.unread=1 and t.status='done'))`, project)) {
     const decide = t.status !== 'done' && !!one('select 1 from waits where key=? and ended_at is null', `task:${t.id}`)
     if (!decide && t.status !== 'done') continue
-    items.push({ key: `task:${t.id}`, level: decide ? 'decide' : 'read', kind: t.status, priority: t.priority, title: t.title, line: (t.summary || t.error || '').slice(0, 240), since: t.attention_at || t.updated_at, agent: t.agent_id, task: t.id, thread: t.thread_id, report: null, holds: holds(t.id), unread: !!t.unread, link: `/tasks/${t.id}` })
+    items.push({ key: `task:${t.id}`, level: decide ? 'decide' : 'read', kind: t.status, priority: t.priority, title: t.title, line: plain(t.summary || t.error || ''), since: t.attention_at || t.updated_at, agent: t.agent_id, task: t.id, thread: t.thread_id, report: null, holds: holds(t.id), unread: !!t.unread, link: `/tasks/${t.id}` })
   }
   // A report whose task is already in the queue is read with the task.
   const shown = new Set(items.map(i => i.task).filter(Boolean))
   for (const r of all(`select p.id, p.title, p.kind, p.created_at, p.agent_id, p.task_id, substr(p.body,1,300) body, t.priority, t.created_by, a.surface from reports p left join tasks t on t.id=p.task_id left join agents a on a.id=p.agent_id where p.project=? and p.read_at is null`, project)) {
     if (shown.has(r.task_id) || !(r.kind === 'incident' || !r.agent_id || r.surface === 'results' || ['you', 'a session'].includes(r.created_by) || (r.priority ?? 2) <= 1)) continue
-    items.push({ key: `report:${r.id}`, level: 'read', kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: r.body.replace(/[#*|`>-]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, holds: 0, unread: true, link: `/reports/${r.id}` })
+    items.push({ key: `report:${r.id}`, level: 'read', kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: plain(r.body), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, holds: 0, unread: true, link: `/reports/${r.id}` })
   }
   for (const s of all(`select s.*, f.name, f.graph, f.started_by from steps s join flows f on f.id=s.flow_id where f.project=? and s.status='asking' and s.stale=0`, project)) {
     const node = JSON.parse(s.graph).nodes.find((n: any) => n.id === s.node)
     items.push({ ...none, key: `step:${s.id}`, level: 'decide', kind: 'approval', title: `${s.name}: ${node?.name ?? 'Your approval'}`, line: node?.data.question || 'Is this good to go?', since: s.started_at, step: s.id, body: s.input.slice(0, 20_000), link: `/workflows/runs/${s.flow_id}` })
   }
-  for (const p of all(`select * from proposals where project=? and status='open'`, project)) items.push({ ...none, key: `setup:${p.id}`, level: 'decide', kind: 'setup', title: p.title, line: p.why.replace(/\s+/g, ' ').slice(0, 240), since: p.created_at, agent: p.agent_id, thread: p.thread_id, body: p.why, link: `/setup/${p.id}` })
-  for (const f of all('select id, name, status, error, result, ended_at from flows where project=? and unread=1', project)) items.push({ ...none, key: `flow:${f.id}`, level: 'read', kind: 'flow', priority: f.status === 'failed' ? 1 : 2, title: `${f.name} ${f.status === 'failed' ? 'failed' : 'is done'}`, line: (f.error || f.result).slice(0, 240), since: f.ended_at, body: (f.error || f.result).slice(0, 20_000), link: `/workflows/runs/${f.id}` })
-  for (const m of all(`select m.*, c.kind, c.name from deliveries d join messages m on m.id=d.message_id join channels c on c.id=m.channel_id where d.reader='you' and d.read_at is null and m.project=? order by m.id desc limit 50`, project)) items.push({ ...none, key: `message:${m.id}`, level: 'read', kind: 'message', title: `${m.author} wrote ${m.kind === 'direct' ? 'to you' : `in #${m.name}`}`, line: m.body.slice(0, 240), since: m.created_at, agent: m.author_id, body: m.body, link: `/comms/${m.channel_id}` })
+  for (const p of all(`select * from proposals where project=? and status='open'`, project)) items.push({ ...none, key: `setup:${p.id}`, level: 'decide', kind: 'setup', title: p.title, line: plain(p.why), since: p.created_at, agent: p.agent_id, thread: p.thread_id, body: p.why, link: `/setup/${p.id}` })
+  for (const f of all('select id, name, status, error, result, ended_at from flows where project=? and unread=1', project)) items.push({ ...none, key: `flow:${f.id}`, level: 'read', kind: 'flow', priority: f.status === 'failed' ? 1 : 2, title: `${f.name} ${f.status === 'failed' ? 'failed' : 'is done'}`, line: plain(f.error || f.result), since: f.ended_at, body: (f.error || f.result).slice(0, 20_000), link: `/workflows/runs/${f.id}` })
+  for (const m of all(`select m.*, c.kind, c.name from deliveries d join messages m on m.id=d.message_id join channels c on c.id=m.channel_id where d.reader='you' and d.read_at is null and m.project=? order by m.id desc limit 50`, project)) items.push({ ...none, key: `message:${m.id}`, level: 'read', kind: 'message', title: `${m.author} wrote ${m.kind === 'direct' ? 'to you' : `in #${m.name}`}`, line: plain(m.body), since: m.created_at, agent: m.author_id, body: m.body, link: `/comms/${m.channel_id}` })
   // A conversation that ended with something only the person can settle. A task that waits for them says so itself.
   const waiting = new Set(items.filter(i => i.level === 'decide').map(i => i.thread))
   for (const t of all(`select t.*, a.name agent from threads t left join agents a on a.id=t.agent_id where t.needs<>'' and t.archived=0`)) {
     if (waiting.has(t.id) || projectOfThread(t.id, t.cwd) !== project) continue
-    items.push({ ...none, key: `needs:${t.id}:${t.needs_at}`, level: 'decide', kind: 'needs', title: t.title || 'A session', line: t.needs.replace(/[#*`>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 240), since: t.needs_at, agent: t.agent_id, thread: t.id, body: t.needs, link: main(t.id) })
+    items.push({ ...none, key: `needs:${t.id}:${t.needs_at}`, level: 'decide', kind: 'needs', title: t.title || 'A session', line: plain(t.needs), since: t.needs_at, agent: t.agent_id, thread: t.id, body: t.needs, link: main(t.id) })
   }
   // A session of the captain's own that finished shows as unread in the list of sessions. Only what stands still comes here.
   const asleep = new Map(all('select key, until from snoozes where until>?', now()).map(s => [s.key, s.until]))
@@ -83,7 +84,7 @@ export function digest(project: string) {
     leadAccepted: runs.filter(r => r.verdict === 'accepted' && r.reviewed_by !== 'you').length, sentBack: runs.filter(r => r.verdict === 'rejected' && r.reviewed_by !== 'you').length,
     handoffs: one<{ n: number }>(`select count(*) n from tasks where project=? and created_at>=? and kind='task' and created_by in (select name from agents where project=?)`, project, from, project)!.n, checkins: runs.filter(r => r.kind === 'checkin').length,
     failed: runs.filter(r => r.status === 'failed').length, cost: runs.reduce((s, r) => s + r.cost, 0),
-    quiet: alone.filter(r => !['review', 'journal'].includes(r.kind)).slice(0, 40).map(r => ({ run: r.id, task: r.task_id, title: r.title, agent: r.agent_id, summary: r.summary.slice(0, 200), outcome: r.outcome, verdict: r.verdict, at: r.ended_at })),
+    quiet: alone.filter(r => !['review', 'journal'].includes(r.kind)).slice(0, 40).map(r => ({ run: r.id, task: r.task_id, title: r.title, agent: r.agent_id, summary: plain(r.summary, 200), outcome: r.outcome, verdict: r.verdict, at: r.ended_at })),
   }
 }
 export function markRead(keys: string[], unread = false) {
