@@ -11,6 +11,7 @@ import { bus, changed } from './bus.ts'
 import * as auth from './auth.ts'
 import * as T from './threads.ts'
 import * as team from './team.ts'
+import { clearUp } from './processes.ts'
 import * as trig from './triggers.ts'
 import * as files from './files.ts'
 import * as term from './term.ts'
@@ -240,12 +241,13 @@ function connect(ws: WebSocket) {
   ws.on('close', () => { clearInterval(beat); for (const f of [...watching.values(), ...terms.values()]) f() })
 }
 
+await clearUp()
 faces.castCrew(); attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)
 })
 let stopping = false
-const stop = () => { if (stopping) return; stopping = true; for (const t of T.liveThreads()) t.close(); term.closeAll(); server.close(); setTimeout(() => process.exit(0), 1200) }
+const stop = async () => { if (stopping) return; stopping = true; setTimeout(() => process.exit(0), 12_000); const gone = T.leave(); team.leave(); term.closeAll(); server.close(); await gone; process.exit(0) }
 process.on('SIGTERM', stop); process.on('SIGINT', stop)
 process.on('unhandledRejection', e => console.error('unhandled', e))

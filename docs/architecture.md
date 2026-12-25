@@ -7,6 +7,7 @@ One Node process, one SQLite file, one React client. No other services.
 | Layer | Unit | Code |
 | --- | --- | --- |
 | Sessions | A thread is one Claude Code session, driven through the Claude Agent SDK, or followed from its transcript when another program holds it | `server/threads.ts`, `server/transcripts.ts` |
+| Restarts | systemd stops the service and nothing else. The service ends its own Claude processes, or the next start does after a crash; jobs in the background go on, and tasks that were cut off continue in their session | `server/processes.ts` |
 | Work | A task belongs to an agent. Doing it is a run. A run happens in a thread | `server/team.ts` |
 
 `server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.

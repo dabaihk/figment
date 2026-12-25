@@ -5,4 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")/.."; . ops/name.sh
 for u in $name-tunnel $name; do systemctl disable --now --quiet $u 2>/dev/null || true; rm -f /etc/systemd/system/$u.service; done
 systemctl daemon-reload; rm -rf /opt/$name /opt/$name.old /opt/$name.new
+jobs=$(cat /sys/fs/cgroup/system.slice/$name.service/cgroup.procs 2>/dev/null | paste -sd, || true)
+[ -z "$jobs" ] || { echo "Still running, left in the background by agents (stop them with kill <number>):"; ps -o pid=,args= -p "$jobs" | cut -c1-150; }
 echo "Removed. Kept: /etc/$name, /var/lib/$name, /var/lib/$name-worktrees and /var/lib/$name-avatars. With a tunnel, run 'ops/cloudflare.py remove' too."

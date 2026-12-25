@@ -9,6 +9,7 @@ import { join, sep } from 'node:path'
 import { childEnv, config } from './config.ts'
 import { all, insert, one, run, setSetting, setting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
+import { endAll, hasJobs, launch, stillRunning } from './processes.ts'
 import { externals, fileOf, Items, listFiles, parseLines, readBack, readFrom, toItems, type External, type Item } from './transcripts.ts'
 
 export type Op = ['put', Item] | ['del', string] | ['delta', string, string, Item['kind']]
@@ -66,6 +67,9 @@ export const trust = (cwd: string) => setSetting('trusted', [...new Set([...sett
 let external = new Map<string, External>()
 export const externalOf = (id: string) => external.get(id)
 const threads = new Map<string, Thread>()
+/** Background work that is a part of Claude itself and ends with it. The rest are programs of their own. */
+const INSIDE = /agent|workflow|mcp|teammate/
+let leaving = false
 export const liveThreads = () => [...threads.values()].filter(t => t.q)
 export const pendingAsks = (): Ask[] => [...threads.values()].flatMap(t => t.publicAsks())
 
@@ -80,6 +84,8 @@ export class Thread extends EventEmitter {
   retry = ''
   viewers = 0
   chain?: number; made = 0; sides = 0; private notes = 0
+  /** Jobs from before a restart. Claude takes them for stopped. */
+  private outlived: ReturnType<typeof stillRunning> = []
   /** Dollars this thread has cost since it was opened. */
   spent = 0
   start = 0 // where the earlier part of the transcript ends
@@ -164,6 +170,7 @@ export class Thread extends EventEmitter {
   // ---- driving
   private async open(resume: boolean) {
     if (this.q) return
+    if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await this.closing
     await makeRoom()
     const ext = externalOf(this.id)
@@ -171,7 +178,7 @@ export class Thread extends EventEmitter {
     this.load(); this.unfollow()
     if (!existsSync(this.cwd)) throw new Problem(`The folder ${this.cwd} no longer exists.`)
     this.set('starting')
-    this.stderr = ''; this.costSeen = 0; this.notes = 0
+    this.stderr = ''; this.costSeen = 0; this.notes = 0; this.outlived = resume ? stillRunning(this.id) : []
     const inbox = (this.inbox = new Inbox())
     const hook = (name: string) => [{ hooks: [async (input: any) => { this.hook(name, input); return {} }] }]
     const options: Options = {
@@ -187,7 +194,7 @@ export class Thread extends EventEmitter {
       mcpServers: extensions.mcp?.(this),
       canUseTool: (tool, input, o) => this.ask(tool, input, o),
       hooks: Object.fromEntries(['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Notification', 'PreCompact'].map(n => [n, hook(n)])),
-      stderr: d => { this.stderr = (this.stderr + d).slice(-4000) },
+      spawnClaudeCodeProcess: o => launch(this.id, o, d => { this.stderr = (this.stderr + d).slice(-4000) }),
     }
     const q = (this.q = query({ prompt: inbox, options }))
     this.pumping = this.pump(q)
@@ -207,8 +214,11 @@ export class Thread extends EventEmitter {
   }
   private async pump(q: Query) {
     let failure = ''
-    try { for await (const m of q) { if (this.q !== q) break; this.take(m as any) } } catch (e: any) { failure = String(e?.message ?? e) }
-    if (this.q !== q) return // closed on purpose
+    try { for await (const m of q) { if (this.q !== q) break; this.take(m as any) } } catch (e: any) {
+      await new Promise(r => setTimeout(r, 100)); const why = this.stderr.trim().split('\n').slice(-3).join('\n') // its last words may arrive after it
+      failure = String(e?.message ?? e) + (why ? `\n${why}` : '')
+    }
+    if (this.q !== q || leaving) return // closed on purpose
     this.release(failure)
   }
   /** The process is gone or on its way out: settle whatever still waits for it. */
@@ -252,13 +262,13 @@ export class Thread extends EventEmitter {
     if (m.type === 'user') { if (!m.isReplay) this.ops(toItems(m).map(i => ['put', i])); return }
     if (m.type === 'tool_progress') { const i = this.items.get(m.tool_use_id); if (i?.tool) this.ops([['put', { ...i, tool: { ...i.tool, elapsed: m.elapsed_time_seconds } }]]); return }
     if (m.type === 'rate_limit_event') { const l = setting<any>('limits', {}); l[m.rate_limit_info.rateLimitType ?? 'other'] = { ...m.rate_limit_info, at: Date.now() }; setSetting('limits', l); changed('account'); return }
-    // A note is answered with an empty result of its own. It is no turn.
-    if (m.type === 'result' && this.notes && !m.num_turns && !m.is_error) { this.notes--; return }
+    // A note is answered with an empty result of its own, and so is word of a job from before a restart. Neither is a turn.
+    if (m.type === 'result' && !m.num_turns && !m.is_error) { if (m.origin?.kind === 'task-notification') return; if (this.notes) { this.notes--; return } }
     if (m.type === 'result') return this.finish(m)
     if (m.type !== 'system') return
     if (m.subtype === 'init') { this.model ||= ''; this.context.max = /haiku-4/.test(m.model) ? 200_000 : 1_000_000; this.save({}); if (this.state === 'starting') this.set('ready') }
     else if (m.subtype === 'status') { if (m.permissionMode && m.permissionMode !== this.mode) { this.mode = m.permissionMode; this.save({ mode: this.mode }); this.emit('state') } this.retry = m.status === 'compacting' ? 'Summarising earlier messages' : ''; this.emit('state') }
-    else if (m.subtype === 'background_tasks_changed') { this.background = m.tasks.filter((t: any) => !t.ambient).map((t: any) => ({ id: t.task_id, label: t.description, kind: t.task_type })); this.emit('state') }
+    else if (m.subtype === 'background_tasks_changed') { this.background = m.tasks.filter((t: any) => !t.ambient).map((t: any) => ({ id: t.task_id, label: t.description, kind: t.task_type })); hasJobs(this.id, this.jobs()); this.emit('state') }
     else if (m.subtype === 'api_retry') { this.retry = `Waiting to retry (${m.attempt} of ${m.max_retries})`; this.emit('state') }
     else if (m.subtype === 'task_progress' && m.tool_use_id) { const i = this.items.get(m.tool_use_id); if (i) this.ops([['put', { ...i, meta: { ...i.meta, progress: m.summary ?? m.description, tools: m.usage?.tool_uses, tokens: m.usage?.total_tokens } }]]) }
     else this.ops(toItems(m).map(i => ['put', i]))
@@ -290,6 +300,7 @@ export class Thread extends EventEmitter {
     if (failed && error && !this.interrupted && !seen) this.ops([['put', { id: m.uuid, kind: 'notice', tone: 'error', ts: Date.now(), text: error }]])
     this.ops([['put', { id: `${m.uuid}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: m.duration_ms, turns: m.num_turns } }]])
     run('update threads set cost=cost+?, active_at=?, unread=? where id=?', cost, Date.now(), this.viewers ? 0 : 1, this.id)
+    if (leaving) return // cut off by the restart: the next start takes it up again
     const result: TurnResult = { ok: !failed, text, error, cost, turns: m.num_turns ?? 0, tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), tokensOut: u.output_tokens ?? 0, background: this.background.length, interrupted: this.interrupted }
     this.interrupted = false; this.retry = ''
     this.set('ready')
@@ -350,6 +361,8 @@ export class Thread extends EventEmitter {
     if (from.human) { this.chain = undefined; this.made = this.sides = 0 } else if (from.chain !== undefined) this.chain = from.chain
     const uuid = randomUUID()
     const content: any[] = images.map(d => { const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(d); if (!m) throw new Problem('Only PNG, JPEG, GIF and WebP images can be attached.'); return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } } })
+    if (this.outlived.length) content.push({ type: 'text', text: `<system-reminder>The program around this session was restarted. Background commands of yours outlived it and are still running, whatever a notification says about them: ${this.outlived.map(o => `${o.jobs.map(j => `"${j}"`).join(', ')} (process ${o.pids.join(', ')})`).join('; ')}. You will not be told when they end; look at their output file or process. Do not start them a second time.</system-reminder>` })
+    this.outlived = []
     if (from.lead) content.push({ type: 'text', text: from.lead })
     if (text) content.push({ type: 'text', text })
     this.inbox!.push({ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content }, priority: steer ? 'next' : undefined, ...(from.human ? { origin: { kind: 'human' } } : {}) } as any)
@@ -400,8 +413,18 @@ export class Thread extends EventEmitter {
     if (p.effort !== undefined && p.effort !== this.effort) { await this.q?.applyFlagSettings({ effortLevel: p.effort || undefined } as any); this.effort = p.effort }
     this.save({ model: this.model, effort: this.effort, mode: this.mode }); this.emit('state')
   }
+  /** What it runs in the background as a program of its own, not as a part of Claude. */
+  jobs() { return this.background.filter(b => !INSIDE.test(b.kind)).map(b => b.label) }
   idle(ms: number) { return this.q && this.state === 'ready' && !this.background.length && Date.now() - this.touched > ms }
   lastTouched() { return this.touched }
+}
+/** On the way out: ends every session, and leaves the jobs they run in the background alone. */
+export async function leave() {
+  leaving = true
+  // An interrupt ends the command a session waits for, which would otherwise go on with nobody waiting.
+  const busy = liveThreads().filter(t => t.jobs().length && t.state !== 'ready').map(t => t.q!.interrupt().catch(() => {}))
+  await Promise.race([Promise.all(busy), new Promise(r => setTimeout(r, 1500))])
+  await endAll()
 }
 const appName = (a: string) => a.includes('desktop') ? 'the Claude desktop app' : a.includes('vscode') ? 'VS Code' : 'another Claude Code window'
 
@@ -415,7 +438,7 @@ export function capacity() {
 export const lowMemory = () => freeMemory() < (config.keepFree || Math.max(900e6, totalmem() / 10))
 const idleOnes = () => liveThreads().filter(t => t.idle(0)).sort((a, b) => a.lastTouched() - b.lastTouched())
 /** Whether one more may start now, counting the idle ones as free: they close for it, and open again when needed. */
-export const hasRoom = () => { const idle = idleOnes().length; return liveThreads().length - idle < capacity().max && (!lowMemory() || idle > 0) }
+export const hasRoom = () => { if (leaving) return false; const idle = idleOnes().length; return liveThreads().length - idle < capacity().max && (!lowMemory() || idle > 0) }
 async function makeRoom() {
   const { max } = capacity(), full = liveThreads().length >= max
   if (!full && !lowMemory()) return

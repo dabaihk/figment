@@ -1,0 +1,48 @@
+// The Claude processes this service runs, and the jobs agents leave running in the background.
+//
+// systemd stops only the service itself (KillMode=process in ops/install.sh), so that an update does not end a job
+// somebody waits for. Whoever leaves the jobs alone has to end the Claude processes: here, on the way out, or after a crash
+// by the next start. Two of them at work on one task would be worse than none.
+import { spawn } from 'node:child_process'
+import { readdirSync } from 'node:fs'
+import type { SpawnOptions } from '@anthropic-ai/claude-agent-sdk'
+import { setSetting, setting } from './db.ts'
+import { processOf } from './transcripts.ts'
+
+type Known = { pid: number; start?: string }
+type Entry = Known & { thread: string; jobs: string[] }
+type Left = { thread: string; jobs: string[]; pids: Known[] }
+const running = new Map<number, Entry>()
+const save = () => setSetting('processes', [...running.values()])
+const there = (k: Known) => { const p = processOf(k.pid); return !!p && (!k.start || p.start === k.start) }
+const wait = (ms: number) => new Promise(r => setTimeout(r, ms))
+
+export function launch(thread: string, o: SpawnOptions, heard: (text: string) => void) {
+  const p = spawn(o.command, o.args, { cwd: o.cwd, env: o.env, signal: o.signal, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+  p.stderr.setEncoding('utf8').on('data', heard).on('error', () => {})
+  if (p.pid) {
+    const pid = p.pid; running.set(pid, { pid, start: processOf(pid)?.start, thread, jobs: [] }); save()
+    p.once('exit', () => { running.delete(pid); save() })
+  }
+  return p
+}
+/** What a session has running in the background now, by name. */
+export function hasJobs(thread: string, jobs: string[]) { for (const e of running.values()) if (e.thread === thread && e.jobs.join() !== jobs.join()) { e.jobs = jobs; save() } }
+
+function childrenOf(pid: number): Known[] {
+  try { return readdirSync('/proc').filter(n => /^\d+$/.test(n)).map(Number).flatMap(n => { const p = processOf(n); return p?.parent === pid ? [{ pid: n, start: p.start }] : [] }) } catch { return [] }
+}
+/** Asked politely, Claude stops the jobs it runs in the background before it leaves. So with jobs it is not asked. */
+async function end(list: Entry[]) {
+  const signal = (e: Entry, s: NodeJS.Signals) => { try { process.kill(e.pid, s) } catch { /* gone */ } }
+  const left: Left[] = list.filter(e => e.jobs.length).map(e => ({ thread: e.thread, jobs: e.jobs, pids: childrenOf(e.pid) }))
+  if (left.length) setSetting('left_running', [...setting<Left[]>('left_running', []).filter(l => l.pids.some(there)), ...left])
+  for (const e of list) signal(e, e.jobs.length ? 'SIGKILL' : 'SIGTERM')
+  for (const until = Date.now() + 5000; list.some(there) && Date.now() < until;) await wait(50)
+  for (const e of list.filter(there)) signal(e, 'SIGKILL')
+}
+export const endAll = () => end([...running.values()])
+/** After a crash the Claude processes of last time are still there. */
+export async function clearUp() { await end(setting<Entry[]>('processes', []).filter(e => e.start && there(e))); save() }
+/** Jobs of a session that outlived a restart and still run. */
+export const stillRunning = (thread: string) => setting<Left[]>('left_running', []).filter(l => l.thread === thread).map(l => ({ jobs: l.jobs, pids: l.pids.filter(there).map(k => k.pid) })).filter(l => l.pids.length)

@@ -11,6 +11,7 @@ import { all, insert, one, run, setting, setSetting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
 import { taskMoved } from './attention.ts'
 import { allowed } from './files.ts'
+import { stillRunning } from './processes.ts'
 import { capacity, extensions, hasRoom, Problem, startThread, thread, MODES, EFFORTS, type Thread, type TurnResult } from './threads.ts'
 
 export const STATUSES = ['inbox', 'ready', 'running', 'blocked', 'review', 'done', 'canceled'] as const
@@ -229,13 +230,14 @@ async function workdir(t: any, a: any) {
   update('tasks', 'id', t.id, { worktree: dir })
   return dir
 }
+const CUT_OFF = ' restarted during this run.'
 async function begin(t: any, a: any) {
   const runId = insert('runs', { task_id: t.id, agent_id: a.id, reason: t.created_by, started_at: Date.now() })
   setStatus(t.id, 'running')
   try {
     const cwd = await workdir(t, a)
-    const last = one('select thread_id, verdict from runs where task_id=? and thread_id is not null order by id desc limit 1', t.id)
-    const back = last && (last.verdict === 'rejected' || (a.context === 'continuous' && t.iteration > 0)) ? last.thread_id : a.context === 'continuous' && !last ? a.thread_id : undefined
+    const last = one('select thread_id, verdict, error from runs where task_id=? and thread_id is not null order by id desc limit 1', t.id)
+    const back = last && (last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0)) ? last.thread_id : a.context === 'continuous' && !last ? a.thread_id : undefined
     const props = { agentId: a.id, taskId: t.id, append: standing(a), budget: a.run_budget || undefined, allow: a.allow }
     let th: Thread | undefined
     if (back) {
@@ -365,18 +367,22 @@ function crewTools(t: Thread) {
   ]
 }
 
+/** On the way out: a task that was handed in counts, though its last words are cut off. The others go on after the restart. */
+export function leave() { for (const l of [...live.values()]) if (l.finish) ended(l, { ok: true, text: '', error: '', cost: 0, turns: 0, tokensIn: 0, tokensOut: 0, background: 0, interrupted: true }) }
 export function startTeam() {
   // Once: agents took one task at a time because the form said so. Now 0 stands for as many as fit.
   if (!setting('side_by_side', false)) { run('update agents set max_parallel=0 where max_parallel=1'); setSetting('side_by_side', true) }
   extensions.spent = usd => setSetting(dayKey(), setting(dayKey(), 0) + usd)
   extensions.mcp = t => ({ crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: crewTools(t) as any, alwaysLoad: true } as any) })
-  // Runs that were under way when the service stopped cannot be picked up mid-turn.
+  // Runs that were under way when the service stopped go on in the same session, with their next turn.
   for (const r of all(`select * from runs where status='running'`)) {
-    update('runs', 'id', r.id, { status: 'stopped', ended_at: Date.now(), outcome: 'stopped', error: 'Figment restarted during this run.' })
+    update('runs', 'id', r.id, { status: 'stopped', ended_at: Date.now(), outcome: 'stopped', error: `Figment${CUT_OFF}` })
     if (one('select status from tasks where id=?', r.task_id)?.status === 'running') {
       // A task that takes the service down with it must not do so again and again.
-      const again = one<{ n: number }>(`select count(*) n from runs where task_id=? and error like '% restarted during this run.'`, r.task_id)!.n < 2
-      comment(r.task_id, 'figment', again ? 'Figment restarted during this run. It was queued again.' : 'Figment restarted during this run for the second time, so the task waits for you.')
+      const again = one<{ n: number }>(`select count(*) n from runs where task_id=? and error like ?`, r.task_id, `%${CUT_OFF}`)!.n < 2
+      const jobs = r.thread_id ? stillRunning(r.thread_id) : []
+      comment(r.task_id, 'figment', [again ? 'Figment restarted during this run. Go on where you stopped, and check first what is already done.' : 'Figment restarted during this run for the second time, so the task waits for you.',
+        ...jobs.map(j => `Still running in the background: ${j.jobs.map(x => `“${x}”`).join(', ')}.`)].join(' '))
       setStatus(r.task_id, again ? 'ready' : 'blocked')
     }
   }

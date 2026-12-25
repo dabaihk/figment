@@ -53,7 +53,8 @@ Environment=HOME=$home USER=$user LANG=C.UTF-8 SHELL=/bin/bash PATH=$home/.local
 ExecStart=/opt/$name/node --no-warnings server/main.ts
 Restart=always
 RestartSec=3
-KillMode=mixed
+# Jobs that agents left running in the background outlive an update. The service ends its Claude sessions itself.
+KillMode=process
 TimeoutStopSec=15
 # One session running out of memory must not take the others and the interface with it.
 OOMPolicy=continue

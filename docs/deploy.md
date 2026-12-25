@@ -2,6 +2,8 @@
 
 `ops/install.sh` builds the project, copies it to `/opt/figment` with its own Node, writes a systemd service and starts it. To update, get the new version, run `npm ci`, then `sudo ops/update.sh`; settings and data stay.
 
+An update restarts the service. Jobs that agents left running in the background go on, and tasks that were under way continue in their own session afterwards. A command that a session was waiting for at that moment is cut off. `systemctl stop figment` leaves those jobs alone too; `systemctl status figment` lists them.
+
 ```bash
 npm ci
 sudo FIGMENT_USER=alice FIGMENT_ROOTS=/home/alice/code ops/install.sh

@@ -86,7 +86,7 @@ export function fileOf(id: string): string | undefined {
 export type External = { pid: number; id: string; status: string; name: string; app: string; since: number }
 /** Parent and start time of a process; undefined when it is gone. Linux reads them for free, elsewhere `ps` is asked once per process. */
 const parents = new Map<number, number>()
-function processOf(pid: number): { parent: number; start?: string } | undefined {
+export function processOf(pid: number): { parent: number; start?: string } | undefined {
   if (process.platform === 'linux') {
     try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), f = stat.slice(stat.lastIndexOf(')') + 2).split(' '); return { parent: Number(f[1]), start: f[19] } } catch { return }
   }

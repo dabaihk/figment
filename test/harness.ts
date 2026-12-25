@@ -38,7 +38,7 @@ export async function boot(port: number, keep?: string, old = false, more: Recor
     await new Promise(r => ws.on('open', r)); ws.send(JSON.stringify({ t: 'watch', id })); return s
   }
   const turn = async (w: Awaited<ReturnType<typeof watch>>, act: () => Promise<any>) => { const count = () => w.list().filter(i => i.kind === 'result').length, n = count(); await act(); await until('the turn to finish', async () => count() > n && w.view.state === 'ready') }
-  return { api, until, watch, turn, cookie, env: { ...env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, 'claude'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port + 1}`, ANTHROPIC_API_KEY: 'mock-key', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } as Record<string, string>, base, port, dir, work, mock, stop: async () => { p.kill('SIGTERM'); mock.close(); await new Promise(r => p.on('exit', r)); if (!keep) rmSync(dir, { recursive: true, force: true }) } }
+  return { api, until, watch, turn, cookie, env: { ...env, HOME: dir, CLAUDE_CONFIG_DIR: join(dir, 'claude'), ANTHROPIC_BASE_URL: `http://127.0.0.1:${port + 1}`, ANTHROPIC_API_KEY: 'mock-key', CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1' } as Record<string, string>, base, port, dir, work, mock, crash: async () => { p.kill('SIGKILL'); mock.close(); await new Promise(r => p.on('exit', r)) }, stop: async () => { p.kill('SIGTERM'); mock.close(); await new Promise(r => p.on('exit', r)); if (!keep) rmSync(dir, { recursive: true, force: true }) } }
 }
 export let failures = 0
 export const check = (name: string, ok: unknown, detail?: unknown) => { if (!ok) failures++; console.log(`${ok ? 'ok  ' : 'FAIL'} ${name}${!ok && detail !== undefined ? `: ${typeof detail === 'string' ? detail : JSON.stringify(detail)?.slice(0, 600)}` : ''}`) }
