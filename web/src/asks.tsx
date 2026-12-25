@@ -4,12 +4,13 @@ import { api, attempt, type Ask } from './store.ts'
 import { Button, MODES } from './ui.tsx'
 import { Md } from './content.tsx'
 import { say } from './voice.ts'
+import { FollowUp } from './followup.tsx'
 import { describe, ToolInput } from './tools.tsx'
 import { QuestionField } from './questionnaire.tsx'
 import { list, type Answer, type Question } from '../../server/questionnaire.ts'
 
 /** Answers a question, a plan or a permission request, wherever it is shown. */
-export function AskCard({ ask, cwd, compact, onDone }: { ask: Ask; cwd: string; compact?: boolean; onDone?: () => void }) {
+export function AskCard({ ask, cwd, by, compact, onDone }: { ask: Ask; cwd: string; by?: string | null; compact?: boolean; onDone?: () => void }) {
   const [busy, setBusy] = useState(false), [note, setNote] = useState(''), [noting, setNoting] = useState(false), [given, give] = useState<Record<string, Answer>>({})
   const send = async (body: any) => { setBusy(true); await attempt(() => api('POST', `/api/threads/${ask.thread}/asks/${ask.id}`, body)); setBusy(false); onDone?.() }
   const refuse = noting && <div className="row"><input autoFocus value={note} onChange={e => setNote(e.target.value)} placeholder={ask.kind === 'plan' ? 'What should change?' : 'Tell Claude what to do instead (optional)'} onKeyDown={e => { if (e.key === 'Enter') void send({ decision: 'deny', message: note }) }} /><Button kind="main" busy={busy} onClick={() => send({ decision: 'deny', message: note })}>Send</Button></div>
@@ -22,7 +23,7 @@ export function AskCard({ ask, cwd, compact, onDone }: { ask: Ask; cwd: string; 
   }
   if (ask.kind === 'plan') return <section className="ask" aria-label="Plan to approve"><header><L.Map size={18} /><h3>Approve this plan?</h3></header>
     <div className="plan" style={compact ? { maxHeight: '38vh' } : undefined}><Md text={ask.input.plan ?? 'The plan is in the messages above.'} cwd={cwd} /></div>{refuse}
-    <footer><Button kind="main" icon={MODES.acceptEdits.icon} busy={busy} onClick={() => send({ decision: 'allow', mode: 'acceptEdits' })}>{say.approve}, accept edits</Button><Button busy={busy} icon={MODES.default.icon} onClick={() => send({ decision: 'allow', mode: 'default' })}>Approve, ask first</Button><Button busy={busy} icon={MODES.auto.icon} onClick={() => send({ decision: 'allow', mode: 'auto' })}>Approve, auto</Button>{!noting && <Button kind="quiet" onClick={() => setNoting(true)}>Ask for changes</Button>}</footer></section>
+    <footer><Button kind="main" icon={MODES.acceptEdits.icon} busy={busy} onClick={() => send({ decision: 'allow', mode: 'acceptEdits' })}>{say.approve}, accept edits</Button><Button busy={busy} icon={MODES.default.icon} onClick={() => send({ decision: 'allow', mode: 'default' })}>Approve, ask first</Button><Button busy={busy} icon={MODES.auto.icon} onClick={() => send({ decision: 'allow', mode: 'auto' })}>Approve, auto</Button>{ask.input.plan && <FollowUp of={`ask:${ask.id}`} by={by} plan disabled={busy} onDone={() => onDone?.()} />}{!noting && <Button kind="quiet" onClick={() => setNoting(true)}>Ask for changes</Button>}</footer></section>
   const d = describe(ask.tool, ask.input, cwd)
   return <section className="ask" aria-label="Permission request"><header><d.icon size={18} /><div className="grow"><h3>{ask.title || `Allow ${ask.tool}?`}</h3>{(ask.description || ask.reason) && <p className="muted" style={{ fontSize: 13 }}>{ask.description || ask.reason}</p>}</div></header>
     <ToolInput name={ask.tool} input={ask.input} cwd={cwd} />{refuse}

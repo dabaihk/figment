@@ -17,6 +17,7 @@ import * as files from './files.ts'
 import * as term from './term.ts'
 import * as stats from './stats.ts'
 import * as attention from './attention.ts'
+import { followUp } from './followup.ts'
 import * as journal from './journal.ts'
 import { buildIn, buildInAll } from './builtin.ts'
 import * as branches from './branches.ts'
@@ -111,6 +112,7 @@ on('GET', '/api/journal', c => journal.pages(c.project, c.q.get('before') ?? und
 on('POST', '/api/journal/write', c => { const why = journal.keepLog(c.project, 'you'); if (why) throw new Problem(why, 409) })
 on('POST', '/api/attention/read', c => attention.markRead((c.body.keys ?? []).map(String), !!c.body.unread))
 on('POST', '/api/attention/snooze', c => attention.snooze(String(c.body.key), Number(c.body.minutes) || 60))
+on('POST', '/api/follow-ups', c => followUp(String(c.body.key ?? ''), c.body))
 on('POST', '/api/attention/caught-up', c => attention.caughtUp(c.project))
 on('GET', '/api/agents', c => c.q.get('all') ? team.everyone(c.project) : team.agents(c.project))
 on('POST', '/api/agents', c => team.saveAgent(undefined, c.body, c.project))

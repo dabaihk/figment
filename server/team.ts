@@ -13,7 +13,7 @@ import { bus, changed, emit, isHushed } from './bus.ts'
 import { taskMoved } from './attention.ts'
 import { allowed } from './files.ts'
 import { stillRunning } from './processes.ts'
-import { capacity, extensions, hasRoom, Problem, startThread, thread, MODES, EFFORTS, type Thread, type TurnResult } from './threads.ts'
+import { capacity, extensions, externalOf, hasRoom, Problem, startThread, thread, MODES, EFFORTS, type Thread, type TurnResult } from './threads.ts'
 
 export const STATUSES = ['inbox', 'ready', 'running', 'blocked', 'review', 'done', 'canceled'] as const
 type Status = (typeof STATUSES)[number]
@@ -252,6 +252,8 @@ async function workdir(t: any, a: any) {
   update('tasks', 'id', t.id, { worktree: dir })
   return dir
 }
+/** A follow-up goes on in the conversation the work was done in, unless something else is under way there. */
+const atRest = (id: string) => { try { return !externalOf(id) && ['ready', 'rest'].includes(thread(id).state) && ![...live.values()].some(l => l.thread.id === id) } catch { return false } }
 const CUT_OFF = ' restarted during this run.'
 async function begin(t: any, a: any) {
   // Asked for by somebody with fewer rights: it runs with theirs.
@@ -261,7 +263,7 @@ async function begin(t: any, a: any) {
   try {
     const cwd = await workdir(t, a)
     const last = one('select thread_id, verdict, error from runs where task_id=? and thread_id is not null order by id desc limit 1', t.id)
-    const back = last && (last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0)) ? last.thread_id : a.context === 'continuous' && !last ? a.thread_id : undefined
+    const back = last && (last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0)) ? last.thread_id : !last && t.resume && atRest(t.resume) ? t.resume : a.context === 'continuous' && !last ? a.thread_id : undefined
     const props = { project: t.project, agentId: a.id, taskId: t.id, append: standing(a), budget: a.run_budget || undefined, allow: a.allow }
     let th: Thread | undefined
     if (back) {

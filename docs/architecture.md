@@ -54,6 +54,8 @@ Four modules stand on the two layers. They use them through a few openings and a
 - **Read.** Messages to you, workflows you started, results of tasks you created, urgent ones, and those of agents set to show every result. Shown until read.
 - **Loop.** The rest: hand-offs, a lead's reviews, retries, check-ins, routine results. Counted, never shown as an item.
 
+**What comes next.** A review, a plan, an approval and anything to read can be settled together with a follow-up (`server/followup.ts`): a question or an instruction for the agent that did the work, or for another one. It is a new task that carries the summary, the reports or the plan with it, in the folder the work was done in. The same agent goes on in the same conversation if nothing else is under way there; an agent whose plan went to another is told not to carry it out.
+
 It also records how long work waited for you.
 
 ## Side chats and forks

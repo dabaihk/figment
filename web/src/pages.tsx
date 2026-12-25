@@ -8,6 +8,7 @@ import { Md } from './content.tsx'
 import { Tree } from './tree.tsx'
 import { Changes, Terminals } from './panels.tsx'
 import { say } from './voice.ts'
+import { FollowUp } from './followup.tsx'
 import { SignIn } from './threads.tsx'
 import { Entries } from './bridge.tsx'
 const Editor = lazy(() => import('./editor.tsx'))
@@ -36,7 +37,7 @@ export function ReportPage({ id }: { id: number }) {
   useEffect(() => { if (r && !r.read_at) void api('POST', '/api/attention/read', { keys: [`report:${id}`] }).catch(() => {}) }, [r?.id])
   if (error) return <div className="page"><Empty icon={L.FileText} title="This report does not exist" action={<Button onClick={() => go('/reports')}>All reports</Button>} /></div>
   if (!r) return <Loading />
-  return <div className="page" style={{ maxWidth: 820 }}><Head back={['/reports', 'Reports']} title={r.title} sub={<span className="facts">{a && <Link to={`/team/${a.id}`} className="row"><Avatar agent={a} size={20} />{a.name}</Link>}{when(r.created_at)}{r.task_id && <Link to={`/tasks/${r.task_id}`}>T-{r.task_id}</Link>}</span>}>{r.task_id && <Button icon={L.CornerDownRight} onClick={() => go(`/board/new?title=${encodeURIComponent(`Follow up: ${r.title}`)}${a ? `&agent=${a.id}` : ''}`)}>Follow up</Button>}<Button kind="quiet" icon={L.Trash2} title="Delete this report" onClick={async () => { if (await confirm('Delete this report?', 'It cannot be brought back.', 'Delete')) { await attempt(() => api('DELETE', `/api/reports/${id}`)); go('/reports') } }} /></Head><Tiles metrics={r.metrics} /><Md text={r.body} /></div>
+  return <div className="page" style={{ maxWidth: 820 }}><Head back={['/reports', 'Reports']} title={r.title} sub={<span className="facts">{a && <Link to={`/team/${a.id}`} className="row"><Avatar agent={a} size={20} />{a.name}</Link>}{when(r.created_at)}{r.task_id && <Link to={`/tasks/${r.task_id}`}>T-{r.task_id}</Link>}</span>}><FollowUp of={`report:${id}`} by={r.agent_id} onDone={n => go(`/tasks/${n.id}`)} /><Button kind="quiet" icon={L.Trash2} title="Delete this report" onClick={async () => { if (await confirm('Delete this report?', 'It cannot be brought back.', 'Delete')) { await attempt(() => api('DELETE', `/api/reports/${id}`)); go('/reports') } }} /></Head><Tiles metrics={r.metrics} /><Md text={r.body} /></div>
 }
 export function Files() {
   const { q } = useRoute(), s = useAppState(), [root, setRoot] = useLocal('files-root', ''), [tab, setTab] = useLocal<'files' | 'changes'>('files-tab', 'files'), path = q.get('path') ?? undefined, term = q.get('tab') === 'terminal'
