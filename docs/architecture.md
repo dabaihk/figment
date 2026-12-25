@@ -18,12 +18,13 @@ Agents hand in work, file reports and pass tasks on through the `crew` tools, an
 
 ## Working together
 
-Three modules stand on the two layers. They use them through a few openings and are not known to them: `toolsForAll` and `briefings` in `server/team.ts`, `extensions` in `server/threads.ts`, and the events on the bus.
+Four modules stand on the two layers. They use them through a few openings and are not known to them: `toolsForAll` and `briefings` in `server/team.ts`, `extensions` in `server/threads.ts`, and the events on the bus.
 
 | What | Code | Keeps |
 | --- | --- | --- |
 | Messages | `server/messages.ts` | `channels`, `messages`, `deliveries` |
 | Workflows | `server/workflows.ts` runs them, `server/nodes.ts` holds the kinds of step, `server/templates.ts` the first drawings | `workflows`, `flows`, `steps` |
+| Setup | `server/setup.ts` reads and writes it, `server/guide.ts` explains it, `server/onboarding.ts` has the templates and Pip | `proposals` |
 | Skills and plugins | `server/plugins.ts` | `plugins`, `grants` |
 
 **Messages.** A message reaches whom it names with @, or the other one in a direct conversation. An agent at work hears it between two steps; one at rest is woken by a task of the kind `message`. Each answer is one step further from a person, and past four nobody is woken. If the sender has fewer rights than the receiver, the receiver answers with the sender's rights (`cap` on the task).
@@ -31,6 +32,8 @@ Three modules stand on the two layers. They use them through a few openings and 
 **Workflows.** A drawing is nodes and edges. Starting it makes a flow with a copy of the drawing, so an edit never reaches what is under way. A step that needs an agent is a plain task with a `step_id`, so limits, review, blocking and cost work as for any other. A step starts when every way that leads to it is settled and at least one was taken; if none was, it is passed over. A way back to an earlier step does everything from there on anew, up to the limit of rounds. All state is in the database, and `look()` compares it with the tasks after every change and at the start.
 
 **A new kind of step** is one `addNodeType` in `server/nodes.ts`: its fields, its ways out, and `start`, which ends at once or says what it waits for. The page draws palette and form from that.
+
+**Setup.** The mission, the agents and the workflows of a project as one document, by name. It is written in one transaction, and trying it out is the same transaction taken back. An agent can only propose one; you accept it on the bridge. [api.md](api.md) describes it.
 
 **Skills.** The format is the open one with `SKILL.md`, and that of Claude Code plugins. A library stays at the commit it was fetched at until the captain asks for a newer one. A session gets a copy that holds only the skills given to its agent, with a head written anew, so a skill cannot grant itself tools or set hooks. Trusting a plugin loads all of it, and each new version has to be trusted again.
 
@@ -65,7 +68,7 @@ The browser turns speech into text (`web/src/dictation.tsx`). When the person st
 
 `server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. A built-in agent, with the duty `journal`, turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken when a task is done, at most once an hour, and when the captain arrives after twenty minutes away. Without work by the crew it is not woken at all; the captain can still ask for it on the log's page.
 
-`server/builtin.ts` gives every project its log keeper. It can be turned off, not retired. It is not one of the crew: `agents()` leaves it out, so it is not in the crew's overview, their prompts, the scores or `@crew`, and `everyone()` adds it. Templates for the crew itself are `posts` in `web/src/voice.ts`.
+`server/builtin.ts` gives every project its log keeper, and Pip, the quartermaster, who helps set it up. They can be turned off, not retired. They are not of the crew: `agents()` leaves them out, so they are not in the crew's overview, their prompts, the scores or `@crew`, and `everyone()` adds them. Templates for the crew itself are `posts` in `web/src/voice.ts`.
 
 ## Faces
 

@@ -7,6 +7,8 @@ import * as L from 'lucide-react'
 import { ago, api, attempt, go, plural, span, toast, usd, useApi } from './store.ts'
 import { Avatar, Button, Dialog, Empty, Field as Row, Head, Link, Loading, Menu, Select, Switch, confirm, useAgents, type Icon } from './ui.tsx'
 import { Md } from './content.tsx'
+import { Questions } from './questionnaire.tsx'
+import type { Answers } from '../../server/questionnaire.ts'
 import { say } from './voice.ts'
 
 type FieldDef = { key: string; label: string; kind: string; hint?: string; options?: [string, string][]; initial?: any; needed?: boolean }
@@ -59,8 +61,8 @@ function New() {
     <div className="skills">{t.map(x => <article className="card" key={x.key}><button type="button" onClick={() => make({ ...x, name: x.key === 'blank' ? 'New workflow' : x.name })}><b>{x.name}</b><span className="muted">{x.about}</span></button><footer><small className="muted">{x.plugin ? `From ${x.plugin}` : plural(x.graph.nodes.length, 'step')}</small></footer></article>)}</div></div>
 }
 function Start({ w, onClose }: { w: Workflow; onClose: () => void }) {
-  const [f, set] = useState<Record<string, string>>({ text: '' }), [busy, setBusy] = useState(false)
-  return <Dialog title={`Start ${w.name}`} onClose={onClose}><form className="form" onSubmit={async e => { e.preventDefault(); setBusy(true); const r = await attempt(() => api('POST', `/api/workflows/${w.id}/start`, f)); setBusy(false); if (r) go(`/workflows/runs/${r.id}`) }}><Row label="What should it work on?" wide>{i => <textarea id={i} rows={5} autoFocus value={f.text} onChange={e => set({ ...f, text: e.target.value })} />}</Row>{w.asks.map(k => <Row key={k} label={k} wide>{i => <input id={i} value={f[k] ?? ''} onChange={e => set({ ...f, [k]: e.target.value })} />}</Row>)}<div className="form-end"><Button kind="main" type="submit" icon={L.Play} busy={busy}>Start</Button></div></form></Dialog>
+  const [f, set] = useState<Answers>({ text: '' }), [busy, setBusy] = useState(false)
+  return <Dialog title={`Start ${w.name}`} onClose={onClose}><form className="form" onSubmit={async e => { e.preventDefault(); setBusy(true); const r = await attempt(() => api('POST', `/api/workflows/${w.id}/start`, f)); setBusy(false); if (r) go(`/workflows/runs/${r.id}`) }}><Questions autoFocus questions={[{ key: 'text', ask: 'What should it work on?', kind: 'area' }, ...w.asks.map(k => ({ key: k, ask: k, kind: 'text' as const }))]} value={f} onChange={set} /><div className="form-end"><Button kind="main" type="submit" icon={L.Play} busy={busy}>Start</Button></div></form></Dialog>
 }
 
 // ---------------------------------------------------------------- drawing

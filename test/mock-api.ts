@@ -24,6 +24,7 @@ function reply(body: any): Block[] {
       const id = /Then call review_task for (T-\d+)/.exec(prompt)![1], bad = /DRAFT ONLY/.test(prompt)
       return step === 0 ? crew('review_task', { task: id, verdict: bad ? 'reject' : 'accept', score: bad ? 40 : 88, reason: bad ? 'It is only a draft. Finish it.' : 'All criteria are met.' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: 'Reviewed.' }) : say('Review done.')
     }
+    const wants = /^proposes (\{.*\})$/m.exec(prompt)?.[1]; if (wants) return step === 0 ? crew('propose_setup', { title: 'A change from a task', why: 'It would help.', setup: JSON.parse(wants) }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: last.slice(0, 400) }) : say('Proposed.')
     if (/## Choose how it goes on/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'done', summary: 'I looked at it.' }) : step === 1 ? crew('finish_task', { outcome: 'done', choice: /second version/.test(prompt) ? 'Good' : 'Needs work', summary: /second version/.test(prompt) ? 'It is good.' : 'Add the footer.' }) : say('Decided.')
     if (/builds a page/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'done', summary: /Add the footer/.test(prompt) ? 'second version' : 'first version' }) : say('Built.')
     if (/^You have messages/m.test(prompt)) return step === 0 && /ping/.test(prompt) ? crew('post_message', { to: /direct message\] The person/.test(prompt) ? 'captain' : /\] (\w+): [^\n]*ping/.exec(prompt)?.[1] ?? '#general', body: 'pong' }) : step < 2 ? crew('finish_task', { outcome: 'done', summary: 'Answered.' }) : say('Done.')
@@ -51,6 +52,9 @@ function reply(body: any): Block[] {
     if (step === 2) return crew('finish_task', { outcome: 'done', summary: 'Checked every page and filed a report. No errors.' })
     return say('The task is handed in.')
   }
+  const wants = /^proposes (\{.*\})$/m.exec(prompt)?.[1]; if (wants) return step === 0 ? crew('propose_setup', { title: 'A change to the crew', why: 'It would help.', setup: JSON.parse(wants) }) : say(last.slice(0, 400))
+  if (/^Help me set up this project/m.test(prompt)) return step === 0 ? crew('figment_guide', {}) : step === 1 ? crew('draft_setup', { answers: { kind: 'ios', aim: 'An app for tide tables.' } }) : step === 2 ? crew('propose_setup', { title: 'A crew for the tide app', why: 'Five agents and one workflow, as drafted.', setup: JSON.parse(/\{\s*"notes"[\s\S]*\}/.exec(msgs.slice(at + 1).map((m: any) => textOf(m.content)).join('\n'))![0]).setup }) : say('My proposal is on the bridge.')
+  if (/your proposal “/.test(prompt)) return say('Aye.')
   if (/make a detour/.test(prompt)) return step === 0 ? crew('side_chat', { request: /for long/.test(prompt) ? 'Be extremely slow' : /disposable/.test(prompt) ? 'Deploy it' : 'Look up the port', keep: /disposable/.test(prompt) ? 'nothing' : 'result' }) : say(`The detour said: ${last.slice(0, 200)}`)
   if (/extremely slow/.test(prompt)) return say(Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' '))
   if (/what came back/.test(prompt)) return say(`I see: ${/<side-chat[\s\S]*?<\/side-chat>/.exec(textOf(msgs.slice(-3).map((m: any) => ({ type: 'text', text: textOf(m.content) }))))?.[0] ?? 'nothing'}`)

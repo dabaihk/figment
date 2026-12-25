@@ -5,6 +5,7 @@ export const say = {
   home: 'Bridge', team: 'Crew', orders: 'Standing orders', ordersShort: 'Orders', log: "Captain's log", reports: 'Reports', scores: 'Scores',
   you: 'Captain', captain: (name?: string) => name ? `Captain ${name}` : 'Captain', welcome: 'Welcome aboard, Captain', welcomeMore: 'Two things, and the ship is yours: what does the crew call you, and what do you look like?', aboard: (name: string) => `Captain ${name} on the bridge!`, calm: 'Nothing needs you, Captain', idle: 'The figment crew has the conn. Go touch some grass.',
   order: 'Give the order', starter: 'Who does the work?', starterMore: 'Three agents to begin with. They work when you give them something to do. Change them or add others at any time.', starterDone: 'It’s alive! Your crew is waiting for its first order.',
+  pip: (project: string) => `Let’s get ${project} a crew`, pipMore: 'Pip, your quartermaster, has a few questions. The answers pick a crew from templates, and nothing happens until you have seen it.', pipPlan: 'This is who I would sign on', pipPlanMore: 'Nobody is real yet. Look them over; you can change everything about them later.',
   approve: 'Make it so', resume: 'Engage', pause: 'All stop', paused: 'All stop: the crew starts nothing new until you say “Engage”.',
   lost: 'Lost contact with the ship. Hailing again.', nowhere: 'This page is imaginary', nowhereMore: 'Unlike the crew, it never became real.',
   faces: 'Faces', comms: 'Comms', flows: 'Workflows', skills: 'Skills',

@@ -24,14 +24,14 @@ export function ProjectNew() {
   const crews = list.filter(x => x.agents), submit = async () => {
     setBusy(true)
     const r = await attempt<Project>(() => api('POST', '/api/projects', { name: f.name, crew_from: f.crew_from || undefined, ...(from === 'empty' ? {} : { [from]: f[from] }) }))
-    setBusy(false); if (r) openProject(r.id, '/team')
+    setBusy(false); if (r) openProject(r.id, f.crew_from ? '/team' : '/setup')
   }
   return <div className="page" style={{ maxWidth: 720 }}><Head back={['/projects', 'Projects']} title="New project" /><form className="form" onSubmit={e => { e.preventDefault(); void submit() }}>
     <Field label="Name" wide>{i => <input id={i} required autoFocus maxLength={60} value={f.name} onChange={e => p({ name: e.target.value })} />}</Field>
     <div className="field wide"><Tabs value={from} onChange={setFrom} tabs={[['empty', 'Start empty', L.FilePlus], ['repo', 'Clone a repository', L.GitBranch], ['folder', 'Use a folder', L.Folder]]} />{from === 'empty' && <small>{`Makes a folder with a new git repository in ${s.projects}.`}</small>}</div>
     {from === 'repo' && <Field wide label="Repository" hint={`Cloned into ${s.projects}, with the git access this server has.`}>{i => <input id={i} required placeholder="https://github.com/you/project.git" value={f.repo} onChange={e => p({ repo: e.target.value })} />}</Field>}
     {from === 'folder' && <Field wide label="Folder on this server" hint={`Stays where it is. Inside ${s.roots.join(' or ')}.`}>{i => <input id={i} required value={f.folder} onChange={e => p({ folder: e.target.value })} />}</Field>}
-    <Field wide label="Crew" hint={f.crew_from ? 'A copy with the same roles and limits. From then on the two crews are separate. Standing orders are not copied.' : 'You put a crew together next.'}>{i => <Select id={i} value={f.crew_from} onChange={crew_from => p({ crew_from })} options={[['', 'Start without a crew'], ...crews.map(x => [x.id, `Copy the crew of ${x.name}`] as [string, string])]} />}</Field>
+    <Field wide label="Crew" hint={f.crew_from ? 'A copy with the same roles and limits. From then on the two crews are separate. Standing orders are not copied.' : 'Pip, the quartermaster, helps you put a crew together next.'}>{i => <Select id={i} value={f.crew_from} onChange={crew_from => p({ crew_from })} options={[['', 'Start without a crew'], ...crews.map(x => [x.id, `Copy the crew of ${x.name}`] as [string, string])]} />}</Field>
     <div className="form-end"><Button type="submit" kind="main" icon={L.FolderPlus} busy={busy}>{busy && from === 'repo' ? 'Cloning' : 'Create project'}</Button></div></form></div>
 }
 export function ProjectEditor({ id }: { id: string }) {

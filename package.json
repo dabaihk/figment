@@ -21,7 +21,7 @@
     "start": "node --no-warnings server/main.ts",
     "typecheck": "tsc -p .",
     "test": "node --no-warnings test/run.ts",
-    "test:browser": "node --no-warnings test/run.ts pages walk canvas",
+    "test:browser": "node --no-warnings test/run.ts pages walk canvas onboard",
     "screenshots": "node --no-warnings test/screenshots.ts"
   },
   "dependencies": {

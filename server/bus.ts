@@ -16,9 +16,14 @@ export function emit(type: string, title: string, payload: Record<string, any> =
   bus.emit('event', e)
   return e
 }
+/** Runs something that may be taken back, without word of it getting out. Whoever calls this tells the pages what came of it. */
+let hushed = false
+export const isHushed = () => hushed
+export function hush<T>(f: () => T): T { const was = hushed; hushed = true; try { return f() } finally { hushed = was } }
 /** Tells open pages that a kind of record changed, so they read it again. */
 const dirty = new Set<string>()
 export function changed(...what: string[]) {
+  if (hushed) return
   if (!dirty.size) setTimeout(() => { const w = [...dirty]; dirty.clear(); bus.emit('changed', w) }, 60)
   for (const w of what) dirty.add(w)
 }

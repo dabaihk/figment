@@ -1,7 +1,7 @@
 // Runs the test files side by side: node test/run.ts [name...]. Each starts real Claude processes of about 200 MB.
 import { spawn } from 'node:child_process'
 import { readdirSync } from 'node:fs'
-const BROWSER = ['pages', 'walk', 'canvas'], all = readdirSync(import.meta.dirname).filter(f => f.endsWith('.test.ts')).map(f => f.slice(0, -8))
+const BROWSER = ['pages', 'walk', 'canvas', 'onboard'], all = readdirSync(import.meta.dirname).filter(f => f.endsWith('.test.ts')).map(f => f.slice(0, -8))
 const names = process.argv.slice(2).length ? process.argv.slice(2) : all.filter(n => !BROWSER.includes(n)), waiting = [...names]
 let bad = 0
 const worker = async () => {

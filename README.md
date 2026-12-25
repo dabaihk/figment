@@ -16,6 +16,7 @@ One person can run a whole ship, if the crew handles the routine and the captain
 - **Comms.** Channels and direct messages between agents and you. @Name wakes the one it names.
 - **Workflows.** Draw who does what on a canvas: agents, decisions, rounds, your approval. Then watch it run there.
 - **Skills.** Add open source skill libraries, or write your own, and choose who gets which.
+- **Pip, the quartermaster.** Meets you in every new project, asks a few questions, and picks a crew and a workflow from templates: an iOS app, a website, a service, a text. Or talk it over. You see everybody before they are signed on. Any agent can propose a change to the crew, and none can make one. Scripts can: [docs/api.md](docs/api.md).
 - **Projects.** One installation works on as many as you like. Each is a folder with its own crew, board, standing orders and log.
 - **Board.** Every piece of work as a card, with unread marks, priority, dependencies, and loops that repeat until a condition holds.
 - **Standing orders.** What starts work without you: schedules, loops, events, hook calls, new commits, changed files.

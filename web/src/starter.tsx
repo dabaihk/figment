@@ -19,5 +19,5 @@ export function Starter() {
   if (!s) return null
   return <section className="card pad starter" aria-label="Your first crew"><div><h1>{say.starter}</h1><p className="muted">{say.starterMore}</p></div>
     <ul>{crew.map(p => <li key={p.role}><Avatar agent={p} size={54} mood="calm" /><span><b>{p.name}</b> <span className="muted">{p.role}</span><small className="muted">{p.blurb}</small></span></li>)}</ul>
-    <footer className="row wrap"><Button kind="main" icon={L.UsersRound} busy={busy} onClick={async () => { setBusy(true); await attempt(() => signOn(s.cwd), say.starterDone); setBusy(false) }}>Start with this crew</Button><Button kind="quiet" onClick={() => go('/team/new')}>Choose my own</Button></footer></section>
+    <footer className="row wrap"><Button kind="main" icon={L.UsersRound} busy={busy} onClick={async () => { setBusy(true); await attempt(() => signOn(s.cwd), say.starterDone); setBusy(false) }}>Start with this crew</Button><Button icon={L.ListChecks} onClick={() => go('/setup')}>Answer a few questions</Button><Button kind="quiet" onClick={() => go('/team/new')}>Choose my own</Button></footer></section>
 }

@@ -7,7 +7,7 @@ import { existsSync, statSync } from 'node:fs'
 import { config } from './config.ts'
 import { isOpen, own } from './projects.ts'
 import { all, insert, one, run, update } from './db.ts'
-import { bus, changed, emit, type CrewEvent } from './bus.ts'
+import { bus, changed, emit, isHushed, type CrewEvent } from './bus.ts'
 import { extensions, Problem, thread } from './threads.ts'
 import { agentById, createCheckin, createTask, overLimit } from './team.ts'
 import { allowed } from './files.ts'
@@ -40,11 +40,12 @@ export function saveTrigger(id: string | undefined, b: any, project: string) {
   if (t.action.type === 'task' && !t.action.title?.trim()) throw new Problem('Give the task it creates a title.')
   if (id) update('triggers', 'id', id, { ...t, last_error: '' })
   else { id = randomBytes(5).toString('hex'); insert('triggers', { ...t, id, secret: randomBytes(18).toString('base64url'), created_at: Date.now() }) }
-  arm(id!); changed('triggers')
+  if (!isHushed()) arm(id!) // one that is only tried out must not leave a clock running
+  changed('triggers')
   return triggerById(id!)
 }
 export function deleteTrigger(id: string) { triggerById(id); crons.get(id)?.stop(); crons.delete(id); run('delete from triggers where id=?', id); changed('triggers') }
-function arm(id: string) {
+export function arm(id: string) {
   crons.get(id)?.stop(); crons.delete(id)
   const t = triggerById(id)
   if (t.enabled && t.kind === 'cron') crons.set(id, new Cron(t.spec.cron, { timezone: t.spec.tz || config.timezone, protect: true }, () => fire(id, { title: 'Scheduled' })))

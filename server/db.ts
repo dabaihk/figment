@@ -90,6 +90,9 @@ create table if not exists plugins(
   id text primary key, name text not null, kind text not null, source text not null default '', ref text not null default '', revision text not null default '', folder text not null,
   about text not null default '', license text not null default '', trusted integer not null default 0, contents text not null default '{}', created_at integer not null, updated_at integer not null);
 create table if not exists grants(project text not null, plugin text not null, skill text not null, agent_id text not null default '', primary key(project, plugin, skill, agent_id));
+create table if not exists proposals(
+  id integer primary key autoincrement, project text not null, thread_id text not null, task_id integer, agent_id text, author text not null, title text not null, why text not null default '',
+  setup text not null, changes text, status text not null default 'open', note text not null default '', created_at integer not null, decided_at integer);
 create table if not exists settings(key text primary key, value text not null);
 `)
 
@@ -137,6 +140,11 @@ export function insert(table: string, row: Row) {
 export function update(table: string, key: string, id: any, row: Row) {
   const keys = Object.keys(row).filter(k => k !== key && cols(table).has(k))
   if (keys.length) run(`update ${table} set ${keys.map(k => `${k}=?`).join(',')} where ${key}=?`, ...keys.map(k => cell(row[k])), id)
+}
+/** Everything `f` writes, or nothing of it: if it throws, or if it was only to be tried. `f` must not wait for anything. */
+export function transaction<T>(f: () => T, keep: boolean): T {
+  db.exec('begin immediate')
+  try { const v = f(); db.exec(keep ? 'commit' : 'rollback'); return v } catch (e) { if (db.isTransaction) db.exec('rollback'); throw e }
 }
 export const setting = <T>(key: string, fallback: T): T => {
   const r = one<{ value: string }>('select value from settings where key=?', key)

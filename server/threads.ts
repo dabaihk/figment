@@ -53,7 +53,7 @@ export type StartOptions = {
 /** Who a message comes from. Only what the person typed is marked as theirs; `chain` counts the automatic steps that led here. */
 export type From = { human?: boolean; chain?: number; lead?: string }
 /** Set by the team layer: the tools every thread gets for working with tasks, agents and reports. */
-export const extensions: { mcp?: (t: Thread) => Record<string, any>; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; listening: (type: string) => boolean } = { listening: () => false }
+export const extensions: { mcp?: (t: Thread) => Record<string, any>; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; /** What a session is told about itself, when nobody said so at its start. */ append?: (t: Thread) => string | undefined; listening: (type: string) => boolean } = { listening: () => false }
 
 // ---------------------------------------------------------------- trust
 const under = (p: string, r: string) => p === r || p.startsWith(r + sep)
@@ -196,7 +196,7 @@ export class Thread extends EventEmitter {
       pathToClaudeCodeExecutable: config.claudePath || undefined,
       env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }),
       model: this.model || undefined, effort: (this.effort || undefined) as any, permissionMode: this.mode as any,
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: this.append } as any,
+      systemPrompt: { type: 'preset', preset: 'claude_code', append: this.append ?? extensions.append?.(this) } as any,
       // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
       settingSources: trustOf(this.cwd).trusted ? ['user', 'project', 'local'] : ['user'], includePartialMessages: true, enableFileCheckpointing: true, agentProgressSummaries: true,
       thinking: { type: 'adaptive', display: 'summarized' }, maxBudgetUsd: this.budget || undefined,

@@ -13,6 +13,7 @@ import { AgentEditor, AgentPage, Team } from './team.tsx'
 import { TriggerEditor, Triggers } from './triggers.tsx'
 import { FaceEditor, FacePage, Faces } from './faces.tsx'
 import { ProjectEditor, ProjectMenu, ProjectNew, Projects } from './projects.tsx'
+import { ProposalPage, SetupPage } from './setup.tsx'
 import { Comms } from './comms.tsx'
 import { Skills } from './skills.tsx'
 import { Performance } from './performance.tsx'
@@ -21,12 +22,12 @@ import { applyTheme, Files, Journal, ReportPage, Reports, Settings } from './pag
 const Workflows = lazy(() => import('./workflows.tsx')) // the canvas is heavy, and only this page needs it
 // What needs the captain and the work come first. Sessions and files are the engine room: always open, seldom needed.
 const NAV: [string, string, Icon][] = [['/', say.home, L.Gauge], ['/board', 'Board', L.SquareKanban], ['/team', say.team, L.UsersRound], ['/comms', say.comms, L.Radio], ['/workflows', say.flows, L.Workflow], ['/triggers', say.ordersShort, L.ScrollText], ['/skills', say.skills, L.GraduationCap], ['/reports', say.reports, L.FileText], ['/performance', say.scores, L.ChartNoAxesColumn], ['/threads', 'Sessions', L.MessagesSquare], ['/files', 'Files', L.FolderTree]]
-const owner = (p: string) => p.startsWith('/tasks') ? '/board' : p.startsWith('/journal') ? '/reports' : NAV.slice(1).find(n => p.startsWith(n[0]))?.[0] ?? (p === '/' ? '/' : '')
+const owner = (p: string) => p.startsWith('/tasks') ? '/board' : p.startsWith('/journal') ? '/reports' : p.startsWith('/setup') ? '/team' : NAV.slice(1).find(n => p.startsWith(n[0]))?.[0] ?? (p === '/' ? '/' : '')
 
 function Palette({ onClose }: { onClose: () => void }) {
   const [q, set] = useState(''), [at, setAt] = useState(0), rows = useThreads() ?? [], agents = useAgents() ?? []
   const all = useMemo(() => { const w = q.toLowerCase().split(/\s+/).filter(Boolean), hit = (s: string) => w.every(x => s.toLowerCase().includes(x)); return [
-    ...[['New task', '/board/new', L.Plus], ['New agent', '/team/new', L.UserRoundPlus], ['New standing order', '/triggers/new', L.ScrollText], ['New workflow', '/workflows/new', L.Workflow], ['New session', '/threads', L.SquarePen], ['New project', '/projects/new', L.FolderPlus], ['Projects', '/projects', L.Boxes], [say.log, '/journal', L.NotebookPen], ['Open a terminal', '/files?tab=terminal', L.SquareTerminal]].map(([l, to, I]: any) => ({ l, to, i: <I size={16} />, s: 'Action' })), ...NAV.map(([to, l, I]) => ({ l, to, i: <I size={16} />, s: 'Page' })), ...agents.map(a => ({ l: a.name, to: `/team/${a.id}`, i: <Avatar agent={a} size={18} />, s: a.role })), ...rows.map(r => ({ l: r.title, to: `/threads/${r.id}`, i: <L.MessageSquare size={16} />, s: 'Session' }))].filter(x => hit(`${x.l} ${x.s}`)).slice(0, 30) }, [q, rows, agents])
+    ...[['New task', '/board/new', L.Plus], ['New agent', '/team/new', L.UserRoundPlus], ['New standing order', '/triggers/new', L.ScrollText], ['New workflow', '/workflows/new', L.Workflow], ['New session', '/threads', L.SquarePen], ['New project', '/projects/new', L.FolderPlus], ['Set up this project', '/setup', L.ListChecks], ['Projects', '/projects', L.Boxes], [say.log, '/journal', L.NotebookPen], ['Open a terminal', '/files?tab=terminal', L.SquareTerminal]].map(([l, to, I]: any) => ({ l, to, i: <I size={16} />, s: 'Action' })), ...NAV.map(([to, l, I]) => ({ l, to, i: <I size={16} />, s: 'Page' })), ...agents.map(a => ({ l: a.name, to: `/team/${a.id}`, i: <Avatar agent={a} size={18} />, s: a.role })), ...rows.map(r => ({ l: r.title, to: `/threads/${r.id}`, i: <L.MessageSquare size={16} />, s: 'Session' }))].filter(x => hit(`${x.l} ${x.s}`)).slice(0, 30) }, [q, rows, agents])
   const run = (x?: { to: string }) => { if (x) { onClose(); go(x.to) } }
   return <><div className="veil" onClick={onClose} /><div className="palette" role="dialog" aria-label="Go to"><input autoFocus value={q} placeholder="Go to a session, an agent or a page" onChange={e => { set(e.target.value); setAt(0) }} onKeyDown={e => { if (e.key === 'Escape') onClose(); if (e.key === 'ArrowDown') { e.preventDefault(); setAt(a => Math.min(all.length - 1, a + 1)) } if (e.key === 'ArrowUp') { e.preventDefault(); setAt(a => Math.max(0, a - 1)) } if (e.key === 'Enter') run(all[at]) }} /><div>{all.map((x, i) => <button type="button" key={x.to + x.l} className={i === at ? 'on' : ''} ref={i === at ? e => e?.scrollIntoView({ block: 'nearest' }) : undefined} onClick={() => run(x)}>{x.i}<span className="clip">{x.l}</span><small>{x.s}</small></button>)}{!all.length && <p className="muted pad">Nothing matches.</p>}</div></div></>
 }
@@ -50,6 +51,7 @@ function App() {
   else if (a === 'board') page = b === 'new' ? <TaskEditor /> : <Board />
   else if (a === 'tasks' && b) page = c === 'edit' ? <TaskEditor id={Number(b)} /> : <TaskPage key={b} id={Number(b)} />
   else if (a === 'team') page = b === 'faces' ? c === 'new' ? <FaceEditor key="new" /> : c ? parts[3] === 'edit' ? <FaceEditor key={c} id={c} /> : <FacePage key={c} id={c} /> : <Faces /> : b === 'new' ? <AgentEditor /> : b ? c === 'edit' ? <AgentEditor id={b} /> : <AgentPage key={b} id={b} /> : <Team />
+  else if (a === 'setup') page = b ? <ProposalPage key={b} id={Number(b)} /> : <SetupPage />
   else if (a === 'triggers') page = b ? <TriggerEditor key={b} id={b === 'new' ? undefined : b} /> : <Triggers />
   else if (a === 'comms') page = <Comms id={b ? Number(b) : undefined} />
   else if (a === 'workflows') page = <Suspense fallback={<Loading />}><Workflows a={b} b={c} /></Suspense>

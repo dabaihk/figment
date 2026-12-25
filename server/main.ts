@@ -26,6 +26,9 @@ import * as projects from './projects.ts'
 import * as messages from './messages.ts'
 import * as flows from './workflows.ts'
 import * as plugins from './plugins.ts'
+import * as setup from './setup.ts'
+import * as onboarding from './onboarding.ts'
+import { guide } from './guide.ts'
 import { nodeTypes } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
@@ -159,6 +162,17 @@ on('GET', '/api/flows/:n', c => flows.flowPage(Number(c.p[0])))
 on('POST', '/api/flows/:n/stop', c => flows.stopFlow(Number(c.p[0])))
 on('POST', '/api/flows/:n/resume', c => flows.resumeFlow(Number(c.p[0])))
 on('POST', '/api/steps/:n/answer', c => flows.answerStep(Number(c.p[0]), c.body.yes === true, String(c.body.note ?? '')))
+
+// The setup of a project as one document. docs/api.md describes it for scripts, `figment_guide` for agents.
+on('GET', '/api/setup', c => setup.readSetup(c.project))
+on('POST', '/api/setup', c => setup.applySetup(c.project, c.body))
+on('POST', '/api/setup/check', c => setup.checkSetup(c.project, c.body))
+on('GET', '/api/setup/guide', () => ({ text: guide() }))
+on('GET', '/api/proposals/:n', c => setup.proposal(Number(c.p[0])))
+on('POST', '/api/proposals/:n/answer', c => { if (typeof c.body.yes !== 'boolean') throw new Problem('Say yes or no.'); return setup.answerProposal(Number(c.p[0]), c.body.yes, String(c.body.note ?? '')) })
+on('GET', '/api/onboarding', () => onboarding.QUESTIONS)
+on('POST', '/api/onboarding/plan', c => { const p = onboarding.planFrom(c.project, c.body.answers); return { ...p, changes: setup.checkSetup(c.project, p.setup) } })
+on('POST', '/api/onboarding/talk', c => onboarding.talk(c.project, c.body))
 
 on('GET', '/api/plugins', c => ({ plugins: plugins.plugins(c.project), libraries: plugins.LIBRARIES }))
 on('POST', '/api/plugins', c => plugins.addPlugin(c.body))

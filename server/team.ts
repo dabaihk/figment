@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { config } from './config.ts'
 import { HOME, isOpen, own, projectById, setOwn } from './projects.ts'
 import { all, insert, one, run, setting, setSetting, update } from './db.ts'
-import { bus, changed, emit } from './bus.ts'
+import { bus, changed, emit, isHushed } from './bus.ts'
 import { taskMoved } from './attention.ts'
 import { allowed } from './files.ts'
 import { stillRunning } from './processes.ts'
@@ -57,9 +57,10 @@ export function saveAgent(id: string | undefined, body: any, project = HOME) {
   if (p.review && !['human', 'lead', 'none'].includes(p.review)) throw new Problem('Unknown review setting.')
   if (p.surface && !['decisions', 'results'].includes(p.surface)) throw new Problem('Unknown setting for what reaches you.')
   if (p.face !== undefined) p.face = String(p.face).slice(0, 60)
-  if (p.duty && p.duty !== 'journal') throw new Problem('Unknown duty.')
+  if (p.duty && !['journal', 'setup'].includes(p.duty)) throw new Problem('Unknown duty.')
   if (before?.duty && (p.archived || (p.duty !== undefined && p.duty !== before.duty))) throw new Problem(`${before.name} is built in. Turn it off instead.`)
   if (p.duty === 'journal') { const k = one(`select id, name from agents where duty='journal' and archived=0 and id<>? and project=?`, id ?? '', project); if (k) throw new Problem(`${k.name} already keeps the log.`) }
+  if (p.duty === 'setup' && one(`select 1 from agents where duty='setup' and archived=0 and id<>? and project=?`, id ?? '', project)) throw new Problem('This project already has a quartermaster.')
   if (p.context && !['fresh', 'continuous'].includes(p.context)) throw new Problem('Unknown context setting.')
   if (p.cwd !== undefined || !id) { p.cwd = p.cwd || projectById(project).folder; p.cwd = folder(p.cwd) }
   for (const k of ['max_parallel', 'timeout_min', 'run_budget', 'day_budget']) if (p[k] !== undefined) { p[k] = Number(p[k]); if (!(p[k] >= 0)) throw new Problem('Limits must be zero or more.') }
@@ -69,7 +70,7 @@ export function saveAgent(id: string | undefined, body: any, project = HOME) {
   const now = Date.now()
   if (id && before) { update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name, project) }
   else { id = randomUUID().slice(0, 8); insert('agents', { id, project, max_parallel: 0, ...p, created_at: now, updated_at: now }) }
-  changed('agents'); void dispatch()
+  changed('agents'); if (!isHushed()) void dispatch()
   return agentById(id)
 }
 const folder = (p: string) => { const real = allowed(p); if (!existsSync(real)) throw new Problem(`The folder ${p} does not exist.`); return real }
