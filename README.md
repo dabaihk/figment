@@ -1,6 +1,8 @@
-# Lone Voyager
+# Figment
 
-**One captain, a crew of agents.** A self-hosted web interface for Claude sessions on your own server, with a crew of agents on top that only calls you when it needs a decision.
+**They were once imaginary.** One captain, a crew of agents: a self-hosted web interface for Claude sessions on your own server, with a figment crew on top that only calls you when it needs a decision.
+
+![Six of the crew around a laptop, laughing](web/public/art/studio.webp)
 
 ![The bridge](docs/images/bridge.png)
 
@@ -9,7 +11,7 @@ One person can run a whole ship, if the crew handles the routine and the captain
 - **Bridge.** You are briefed when you arrive: a recap of the day and what happened since you left. You give orders to agents, typed or spoken. Below that is one queue: what needs you, most important first, answered in place. Red alerts on top. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
 - **Sessions.** The engine room, seldom needed: every Claude Code session on the server, also those another program has open. Start, follow, queue follow-ups, steer, stop, plan, fork, answer permissions and questions. Steps, changes, files and a terminal sit beside the conversation. Chats need not be a line: ask something on the side while the main chat works, bring the answer back as a note or throw it away, fork from any point, or ask a question differently in a copy. Claude takes its own detours the same way, so their steps do not fill the main chat.
 - **Crew.** Agents with a post, a goal, a budget and someone they report to. A first officer can review the others' work before it reaches you.
-- **Faces.** Every agent has one, and it shows how things stand: working, bored without a task, confused while a question of theirs is unanswered, happy, worried, asleep. Seven people come with the site. Every picture can be replaced, and you can add people of your own.
+- **Faces.** Every agent has one, and it shows how things stand: working, bored without a task, confused while a question of theirs is unanswered, happy, worried, asleep. Fifteen people come with the site. Every picture can be replaced, and you can add figments of your own.
 - **Board.** Every piece of work as a card, with unread marks, priority, dependencies, and loops that repeat until a condition holds.
 - **Standing orders.** What starts work without you: schedules, loops, events, hook calls, new commits, changed files.
 - **Captain's log and scores.** A log keeper writes a journal in order of time, with a recap for each day. Next to it are the reports the crew files, and how well each agent does: accepted, reliable, quality, within budget.
@@ -38,10 +40,12 @@ With systemd, as the account whose sessions and projects it should work with:
 
 ```bash
 npm ci
-sudo LONEVOYAGER_USER=$USER LONEVOYAGER_ROOTS=$HOME/code ops/install.sh
+sudo FIGMENT_USER=$USER FIGMENT_ROOTS=$HOME/code ops/install.sh
 ```
 
 Then open it through an SSH tunnel, or put it on the web behind Cloudflare with client certificates. [docs/deploy.md](docs/deploy.md) describes both, and every setting.
+
+Want to change Figment itself? Run a second one, Figment², and let its crew build the first: [docs/deploy.md](docs/deploy.md#figment-figment-that-builds-figment).
 
 ## Know what you are opening
 

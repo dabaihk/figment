@@ -1,5 +1,5 @@
 // A stand-in for the Messages API. It answers from the words in the conversation, so the real Claude Code binary,
-// the SDK and all of lonevoyager can be exercised without an account. Nothing here is part of the service.
+// the SDK and all of figment can be exercised without an account. Nothing here is part of the service.
 import { createServer } from 'node:http'
 type Block = { type: 'text'; text: string } | { type: 'thinking'; text: string } | { type: 'tool_use'; name: string; input: any }
 let n = 0

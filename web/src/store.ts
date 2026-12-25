@@ -3,7 +3,7 @@ import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalSt
 
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response
-  try { r = await fetch(path, { method, headers: { 'x-lonevoyager': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }) }
+  try { r = await fetch(path, { method, headers: { 'x-figment': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }) }
   catch { throw new Error('The server cannot be reached. Check the connection and try again.') }
   const v = await r.json().catch(() => ({ error: `The server answered with ${r.status}.` }))
   if (!r.ok) throw new Error(v.error ?? `The server answered with ${r.status}.`)
@@ -107,8 +107,8 @@ export function useRoute() { const u = new URL(useStore(here), location.origin);
 
 // ---------------------------------------------------------------- preferences kept in this browser
 export function useLocal<T>(key: string, initial: T): [T, (v: T) => void] {
-  const [v, set] = useState<T>(() => { try { const r = localStorage.getItem(`lonevoyager:${key}`); return r === null ? initial : JSON.parse(r) } catch { return initial } })
-  return [v, useCallback((n: T) => { set(n); try { localStorage.setItem(`lonevoyager:${key}`, JSON.stringify(n)) } catch { /* full */ } }, [key])]
+  const [v, set] = useState<T>(() => { try { const r = localStorage.getItem(`figment:${key}`); return r === null ? initial : JSON.parse(r) } catch { return initial } })
+  return [v, useCallback((n: T) => { set(n); try { localStorage.setItem(`figment:${key}`, JSON.stringify(n)) } catch { /* full */ } }, [key])]
 }
 // ---------------------------------------------------------------- words
 export const ago = (ms: number) => { const s = (Date.now() - ms) / 1000; return s < 45 ? 'now' : s < 3600 ? `${Math.max(1, Math.round(s / 60))} min` : s < 86400 ? `${Math.round(s / 3600)} h` : s < 86400 * 14 ? `${Math.round(s / 86400)} d` : new Date(ms).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) }

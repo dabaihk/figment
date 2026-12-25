@@ -33,5 +33,45 @@
     "id": "lila",
     "name": "Lila",
     "trait": "She sketches her best ideas on the backs of receipts."
+  },
+  {
+    "id": "juno",
+    "name": "Juno",
+    "trait": "She asks the hard question and saves you the last biscuit."
+  },
+  {
+    "id": "noor",
+    "name": "Noor",
+    "trait": "She listens for the detail everyone else talked over."
+  },
+  {
+    "id": "kaia",
+    "name": "Kaia",
+    "trait": "She turns a tight deadline into a friendly race."
+  },
+  {
+    "id": "iris",
+    "name": "Iris",
+    "trait": "She finds the headline buried on page seventeen."
+  },
+  {
+    "id": "zara",
+    "name": "Zara",
+    "trait": "She walks into a crisis and gives everyone a job."
+  },
+  {
+    "id": "bruno",
+    "name": "Bruno",
+    "trait": "He keeps a spare pencil and a backup plan for the backup plan."
+  },
+  {
+    "id": "otto",
+    "name": "Otto",
+    "trait": "He follows a hunch all the way back to first principles."
+  },
+  {
+    "id": "pip",
+    "name": "Pip",
+    "trait": "He takes things apart to find out what else they could be."
   }
 ]

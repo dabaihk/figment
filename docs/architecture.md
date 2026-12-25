@@ -35,7 +35,7 @@ It also records how long work waited for you.
 
 A person is a folder with one picture per mood: `calm`, `working`, `bored`, `confused`, `happy`, `worried`, `asleep`. Only `calm` is needed; it stands in for the others. Agents name the person they look like. `server/faces.ts` reads each agent's mood from the work alone, so nothing has to be kept up to date.
 
-The people that come with the site are in `web/public/avatars`, with their names in `faces.json`. The captain's own pictures are kept apart, in the folder `LONEVOYAGER_AVATARS`, and win over these one by one. They come from the page under **Crew > Faces**, or are put there by hand as `<person>/<mood>.png` (also JPEG, WebP, AVIF, GIF, SVG).
+The people that come with the site are in `web/public/avatars`, with their names in `faces.json`; `portrait` and `sheet` go with each. The captain's own pictures are kept apart, in the folder `FIGMENT_AVATARS`, and win over these one by one. They come from the page under **Crew > Faces**, or are put there by hand as `<person>/<mood>.png` (also JPEG, WebP, AVIF, GIF, SVG).
 
 ## What keeps the loop from running away
 

@@ -23,7 +23,7 @@ export type TurnResult = {
 export class Problem extends Error { status: number; constructor(message: string, status = 400) { super(message); this.status = status } }
 
 /** Closed to Claude's file tools. This guards against mistakes: a session that may run commands is root and can go round it. */
-const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', 'Read(//etc/lonevoyager/**)', 'Edit(//etc/lonevoyager/**)', 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`]
+const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...['//etc/figment*/**', '//etc/lonevoyager/**', '//var/lib/figment/**', '//var/lib/figment2/**', '//var/lib/lonevoyager/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`]), ...['//opt/figment*/**', '//opt/lonevoyager/**'].map(p => `Edit(${p})`), 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`]
 export const MODES: Mode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
@@ -176,7 +176,7 @@ export class Thread extends EventEmitter {
     const options: Options = {
       cwd: this.cwd, ...(resume ? { resume: this.id } : { sessionId: this.id }),
       pathToClaudeCodeExecutable: config.claudePath || undefined,
-      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'lonevoyager/0.1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }),
+      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }),
       model: this.model || undefined, effort: (this.effort || undefined) as any, permissionMode: this.mode as any,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: this.append } as any,
       // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
@@ -454,7 +454,8 @@ export function mark(id: string, p: { pinned?: boolean; archived?: boolean; unre
 }
 export function listThreads() {
   const rows = new Map(all('select * from threads').map(r => [r.id, r]))
-  const out = listFiles().map(f => {
+  const mineOnly = (cwd: string) => !config.onlyRoots || [...config.roots, config.worktrees].some(r => under(cwd, r))
+  const out = listFiles().filter(f => rows.has(f.id) || mineOnly(f.cwd ?? '')).map(f => {
     const r = rows.get(f.id); rows.delete(f.id)
     const t = threads.get(f.id), ext = externalOf(f.id)
     return {

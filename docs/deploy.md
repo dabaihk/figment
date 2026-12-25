@@ -1,21 +1,21 @@
 # Putting it on a server
 
-`ops/install.sh` builds the project, copies it to `/opt/lonevoyager` with its own Node, writes a systemd service and starts it. To update, get the new version, run `npm ci`, then `sudo ops/update.sh`; settings and data stay.
+`ops/install.sh` builds the project, copies it to `/opt/figment` with its own Node, writes a systemd service and starts it. To update, get the new version, run `npm ci`, then `sudo ops/update.sh`; settings and data stay.
 
 ```bash
 npm ci
-sudo LONEVOYAGER_USER=alice LONEVOYAGER_ROOTS=/home/alice/code ops/install.sh
+sudo FIGMENT_USER=alice FIGMENT_ROOTS=/home/alice/code ops/install.sh
 ```
 
-The running copy belongs to root and lies outside the folders agents work in, so an agent cannot rewrite the site that supervises it. That only holds if `LONEVOYAGER_USER` is not root.
+The running copy belongs to root and lies outside the folders agents work in, so an agent cannot rewrite the site that supervises it. That only holds if `FIGMENT_USER` is not root.
 
 | Where | What |
 | --- | --- |
-| `/etc/lonevoyager/lonevoyager.env` | Settings, readable by root only. [The example](../ops/lonevoyager.env.example) explains each one. Restart the service after a change |
-| `/var/lib/lonevoyager` | The database |
-| `/var/lib/lonevoyager-worktrees` | Worktrees of agents that get one per task |
-| `/var/lib/lonevoyager-avatars` | Pictures of the crew that you added or replaced |
-| `journalctl -u lonevoyager` | The log |
+| `/etc/figment/figment.env` | Settings, readable by root only. [The example](../ops/figment.env.example) explains each one. Restart the service after a change |
+| `/var/lib/figment` | The database |
+| `/var/lib/figment-worktrees` | Worktrees of agents that get one per task |
+| `/var/lib/figment-avatars` | Pictures of the crew that you added or replaced |
+| `journalctl -u figment` | The log |
 
 Put `ANTHROPIC_API_KEY` into the settings file, or sign in with a Claude Console account from the page itself.
 
@@ -38,22 +38,38 @@ A tunnel brings visitors in, so no port is opened. Cloudflare turns away everyon
 3. Install [cloudflared](https://github.com/cloudflare/cloudflared/releases), then run the installer with both values. If it is already installed, edit the settings file instead.
 
    ```bash
-   sudo LONEVOYAGER_USER=alice LONEVOYAGER_HOSTNAME=bridge.example.com LONEVOYAGER_CERTS=<fingerprint>=alice ops/install.sh
+   sudo FIGMENT_USER=alice FIGMENT_HOSTNAME=bridge.example.com FIGMENT_CERTS=<fingerprint>=alice ops/install.sh
    ```
 
 4. Look at the plan, then apply it. The name starts to answer only after the certificate rule is in force.
 
    ```bash
-   export CF_API_TOKEN=... CF_ZONE_ID=... CF_ACCOUNT_ID=...
+   export CF_API_TOKEN=...
    sudo -E ops/cloudflare.py plan
    sudo -E ops/cloudflare.py apply
-   sudo systemctl restart lonevoyager
-   sudo systemctl enable --now lonevoyager-tunnel
    ```
 
-The script adds two firewall rules and one transform rule and leaves other rules alone. It backs up what was there to `/etc/lonevoyager/backup`. `ops/cloudflare.py remove` takes it all away.
+The script adds two firewall rules and one transform rule and leaves other rules alone. It backs up what was there to `/etc/figment/backup`. `ops/cloudflare.py remove` takes it all away.
 
-To let another certificate in, add `fingerprint=name` to `LONEVOYAGER_CERTS`, run `apply` again and restart the service. Certificates expire; plan for the renewal.
+To let another certificate in, add `fingerprint=name` to `FIGMENT_CERTS`, run `apply` again and restart the service. Certificates expire; plan for the renewal.
+
+## Figment²: Figment that builds Figment
+
+A second installation beside the first, with its own folder, settings, data, service, port and address. Its crew works on Figment, and what they break is only theirs.
+
+```bash
+git worktree add ../figment2 -b dev && cd ../figment2 && npm ci
+echo figment2 > .instance        # which installation this folder belongs to
+sudo FIGMENT_USER=$USER FIGMENT_ROOTS=$PWD FIGMENT_PORT=8792 FIGMENT_TITLE=Figment² FIGMENT_SESSIONS=roots ops/install.sh
+```
+
+After a change, `sudo ops/update.sh` in that folder puts it on the second site only. When it is good, merge `dev` into `main` in the first folder and run `ops/update.sh` there.
+
+It runs a copy in `/opt/figment2`, so a session on it can change the source without cutting the branch it sits on. Both use the same Claude account.
+
+## From before the name Figment
+
+An installation named `lonevoyager` goes on as it is: same folders, same settings, same Cloudflare rules. Put its name into the folder you update from: `echo lonevoyager > .instance`.
 
 ## Removing it
 

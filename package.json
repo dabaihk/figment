@@ -1,5 +1,5 @@
 {
-  "name": "lonevoyager",
+  "name": "figment",
   "version": "0.1.0",
   "description": "One captain, a crew of agents: a self-hosted bridge for Claude sessions that only calls you when it needs a decision",
   "license": "MIT",

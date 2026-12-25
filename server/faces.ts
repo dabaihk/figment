@@ -34,7 +34,7 @@ export function faces() {
   return [...built.keys(), ...mine.filter(id => !built.has(id)).sort()].map(id => {
     const card: Card = { id, name: id[0].toUpperCase() + id.slice(1), trait: '', ...built.get(id), ...json(join(own, id, 'person.json')) }
     const base = built.has(id) ? pictures(join(shipped, id)) : {}, changes = pictures(join(own, id)), both = { ...base, ...changes }
-    return { id, name: String(card.name), trait: String(card.trait), shipped: built.has(id), moods: Object.fromEntries(Object.entries(both).map(([m, p]) => [m, `/avatars/${id}/${m}?v=${Math.round(p!.at)}`])), changed: Object.keys(changes) }
+    return { id, name: String(card.name), trait: String(card.trait), shipped: built.has(id), moods: Object.fromEntries(Object.entries(both).map(([m, p]) => [m, `/avatars/${id}/${m}?v=${Math.round(p!.at)}`])), changed: Object.keys(changes), ...(built.has(id) && !changes.calm && existsSync(join(shipped, id, 'portrait.webp')) ? { portrait: `/avatars/${id}/portrait.webp` } : {}), ...(built.has(id) && existsSync(join(shipped, id, 'sheet.webp')) ? { sheet: `/avatars/${id}/sheet.webp` } : {}) }
   }).filter(f => f.moods.calm)
 }
 export function picture(id: string, mood: string) {

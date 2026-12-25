@@ -27,10 +27,10 @@ function Palette({ onClose }: { onClose: () => void }) {
   return <><div className="veil" onClick={onClose} /><div className="palette" role="dialog" aria-label="Go to"><input autoFocus value={q} placeholder="Go to a session, an agent or a page" onChange={e => { set(e.target.value); setAt(0) }} onKeyDown={e => { if (e.key === 'Escape') onClose(); if (e.key === 'ArrowDown') { e.preventDefault(); setAt(a => Math.min(all.length - 1, a + 1)) } if (e.key === 'ArrowUp') { e.preventDefault(); setAt(a => Math.max(0, a - 1)) } if (e.key === 'Enter') run(all[at]) }} /><div>{all.map((x, i) => <button type="button" key={x.to + x.l} className={i === at ? 'on' : ''} ref={i === at ? e => e?.scrollIntoView({ block: 'nearest' }) : undefined} onClick={() => run(x)}>{x.i}<span className="clip">{x.l}</span><small>{x.s}</small></button>)}{!all.length && <p className="muted pad">Nothing matches.</p>}</div></div></>
 }
 function App() {
-  const { path, parts } = useRoute(), s = useAppState(), q = useAttention().data, up = useStore(online), [palette, setPalette] = useState(false), [notify] = useLocal('notify', false), known = useRef<Set<string>>(undefined), [slow, setSlow] = useState(false)
+  const { path, parts } = useRoute(), s = useAppState(), q = useAttention().data, up = useStore(online), [palette, setPalette] = useState(false), [notify] = useLocal('notify', false), known = useRef<Set<string>>(undefined), ship = s?.title ?? 'Figment', [slow, setSlow] = useState(false)
   const decide = q?.items.filter(i => i.level === 'decide') ?? [], reading = (q?.items.length ?? 0) - decide.length
   useEffect(() => { const k = (e: KeyboardEvent) => { if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); setPalette(p => !p) } }; addEventListener('keydown', k); return () => removeEventListener('keydown', k) }, [])
-  useEffect(() => { document.title = decide.length ? `(${decide.length}) Lone Voyager` : 'Lone Voyager' }, [decide.length])
+  useEffect(() => { document.title = decide.length ? `(${decide.length}) ${ship}` : ship }, [decide.length, ship])
   useEffect(() => { if (up) return setSlow(false); const t = setTimeout(() => setSlow(true), 2500); return () => clearTimeout(t) }, [up])
   useEffect(() => {
     if (!q) return
@@ -53,10 +53,11 @@ function App() {
   else if (a === 'files') page = <Files />
   else if (a === 'settings') page = <Settings />
   else page = <div className="page"><Empty icon={L.Orbit} title={say.nowhere} action={<Button onClick={() => go('/')}>Back to the {say.home.toLowerCase()}</Button>}>{say.nowhereMore}</Empty></div>
-  return <div className="app"><nav className="rail" aria-label="Main"><img src="/icon.svg" alt="Lone Voyager" />{NAV.map(([to, l, I]) => <Link key={to} to={to} className={`${on === to ? 'on' : ''} ${to === '/threads' ? 'apart' : ''}`}><I size={20} strokeWidth={1.9} />{l}{to === '/' && decide.length > 0 && <em>{decide.length}</em>}{to === '/' && !decide.length && reading > 0 && <em style={{ background: 'var(--run)', color: '#fff' }}>{reading}</em>}</Link>)}
+  return <div className="app"><nav className="rail" aria-label="Main"><Link to="/" className="ship" title={`${ship}. ${say.slogan}`}><img src="/icon.svg" alt="" /><b>{ship}</b></Link>{NAV.map(([to, l, I]) => <Link key={to} to={to} className={`${on === to ? 'on' : ''} ${to === '/threads' ? 'apart' : ''}`}><I size={20} strokeWidth={1.9} />{l}{to === '/' && decide.length > 0 && <em>{decide.length}</em>}{to === '/' && !decide.length && reading > 0 && <em style={{ background: 'var(--run)', color: '#fff' }}>{reading}</em>}</Link>)}
     <button type="button" className="push big" onClick={() => setPalette(true)} title="Go to anything (Ctrl+K)"><L.Search size={19} />Go to</button><Link to="/settings" className={path === '/settings' ? 'on' : ''}><span style={{ position: 'relative', display: 'grid' }}><L.Settings size={20} strokeWidth={1.9} />{s && !s.account?.signedIn && <span className="dot waiting" style={{ position: 'absolute', right: -4, top: -3 }} />}</span>Settings</Link></nav>
     <main>{slow && <div className="banner warn"><L.WifiOff size={16} />{say.lost}</div>}<Guard key={path} fallback={again => <div className="page"><Empty icon={L.TriangleAlert} title="This page ran into an error" action={<Button onClick={again}>Try again</Button>}>The rest of the site still works.</Empty></div>}>{page}</Guard></main>{palette && <Palette onClose={() => setPalette(false)} />}<Overlays /></div>
 }
-try { applyTheme(JSON.parse(localStorage.getItem('lonevoyager:theme') ?? '"dark"')) } catch { /* default */ }
+for (const k of Object.keys(localStorage)) if (k.startsWith('lonevoyager:')) { localStorage.setItem(k.replace('lonevoyager:', 'figment:'), localStorage.getItem(k)!); localStorage.removeItem(k) } // from before the name Figment
+try { applyTheme(JSON.parse(localStorage.getItem('figment:theme') ?? '"dark"')) } catch { /* default */ }
 connect()
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)

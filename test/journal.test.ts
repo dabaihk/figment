@@ -2,11 +2,11 @@
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { boot, check, failures } from './harness.ts'
-const dir = mkdtempSync('/tmp/lonevoyager-journal-')
+const dir = mkdtempSync('/tmp/figment-journal-')
 let s = await boot(18855, dir)
 try {
   await s.stop()
-  const db = new DatabaseSync(`${dir}/data/lonevoyager.db`); db.exec('alter table agents drop column duty; drop table journal; drop table recaps'); db.close()
+  const db = new DatabaseSync(`${dir}/data/figment.db`); db.exec('alter table agents drop column duty; drop table journal; drop table recaps'); db.close()
   s = await boot(18855, dir)
   const { api, until, watch, work } = s, why = (p: Promise<any>) => p.then(() => '', (e: any) => e.message)
   check('a database from before the log still opens', (await api('GET', '/api/briefing')).keeper === null)
@@ -32,8 +32,8 @@ try {
   check('other agents and sessions have no pen', !s.mock.seen.some((m: any) => m.tools?.some((x: any) => x.name === 'mcp__crew__write_journal') && !JSON.stringify(m.messages).includes('read_chronicle')))
 } catch (e: any) { check(`the test ran to its end (${e.message})`, false) } finally { await s.stop(); rmSync(dir, { recursive: true, force: true }) }
 // The ship's clock, also where it jumps.
-process.env.LONEVOYAGER_DATA = mkdtempSync('/tmp/lonevoyager-clock-'); process.env.LONEVOYAGER_TZ = 'America/New_York'
+process.env.FIGMENT_DATA = mkdtempSync('/tmp/figment-clock-'); process.env.FIGMENT_TZ = 'America/New_York'
 const { instant } = await import('../server/journal.ts')
 check('times are read on the ship\'s clock', instant('2026-01-15 09:30') === Date.UTC(2026, 0, 15, 14, 30) && instant('2026-07-15 09:30') === Date.UTC(2026, 6, 15, 13, 30) && instant('2026-03-08 03:30') === Date.UTC(2026, 2, 8, 7, 30))
-rmSync(process.env.LONEVOYAGER_DATA, { recursive: true, force: true })
+rmSync(process.env.FIGMENT_DATA, { recursive: true, force: true })
 process.exit(failures ? 1 : 0)

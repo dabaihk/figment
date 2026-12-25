@@ -1,55 +1,56 @@
 #!/bin/bash
-# Installs or updates Lone Voyager as a systemd service. Run it as root from a checkout where `npm ci` has run.
+# Installs or updates Figment as a systemd service. Run it as root from a checkout where `npm ci` has run.
 #
-#   sudo LONEVOYAGER_USER=alice LONEVOYAGER_ROOTS=/home/alice/code ops/install.sh
+#   sudo FIGMENT_USER=alice FIGMENT_ROOTS=/home/alice/code ops/install.sh
 #
-# LONEVOYAGER_USER    the account whose Claude sessions and projects it works with (default: who called sudo)
-# LONEVOYAGER_ROOTS   folders it may open (default: that account's home folder)
-# LONEVOYAGER_PORT, LONEVOYAGER_HOSTNAME, LONEVOYAGER_CERTS go into the settings file the first time.
+# FIGMENT_USER    the account whose Claude sessions and projects it works with (default: who called sudo)
+# FIGMENT_ROOTS   folders it may open (default: that account's home folder)
+# FIGMENT_PORT, FIGMENT_HOSTNAME, FIGMENT_CERTS, FIGMENT_TITLE go into the settings file the first time.
+# FIGMENT_NAME    another installation beside the first, for example figment2 (docs/deploy.md)
 #
-# Safe to run again: settings in /etc/lonevoyager and data in /var/lib/lonevoyager are kept.
+# Safe to run again: settings in /etc and data in /var/lib are kept.
 set -euo pipefail
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.."; . ops/name.sh
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "This installer needs systemd. Elsewhere, run 'npm start' under your own service manager." >&2; exit 1; }
 node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' 2>/dev/null || { echo "Node 22.18 or later is needed on root's PATH." >&2; exit 1; }
 [ -d node_modules ] || { echo "Run 'npm ci' first." >&2; exit 1; }
-user=${LONEVOYAGER_USER:-${SUDO_USER:-root}}; home=$(getent passwd "$user" | cut -d: -f6); group=$(id -gn "$user")
+user=${FIGMENT_USER:-${SUDO_USER:-root}}; home=$(getent passwd "$user" | cut -d: -f6); group=$(id -gn "$user")
 [ -d "$home" ] || { echo "The account $user has no home folder." >&2; exit 1; }
 
 node node_modules/typescript/bin/tsc -p .
 node node_modules/vite/bin/vite.js build --logLevel warn
 
-install -d -m 700 /etc/lonevoyager
-install -d -m 700 -o "$user" -g "$group" /var/lib/lonevoyager /var/lib/lonevoyager-worktrees /var/lib/lonevoyager-avatars
-f=/etc/lonevoyager/lonevoyager.env
+install -d -m 700 /etc/$name
+install -d -m 700 -o "$user" -g "$group" /var/lib/$name /var/lib/$name-worktrees /var/lib/$name-avatars
 if [ ! -e $f ]; then
-  install -m 600 ops/lonevoyager.env.example $f
+  install -m 600 /dev/null $f; sed "s|/var/lib/figment|/var/lib/$name|; s|/etc/figment/figment.env|$f|" ops/figment.env.example > $f
   set_() { v=$(printf %s "$2" | sed 's/[&|\\]/\\&/g'); sed -i "s|^$1=.*|$1=$v|" $f; }
-  set_ LONEVOYAGER_ROOTS "${LONEVOYAGER_ROOTS:-$home}"; set_ LONEVOYAGER_PORT "${LONEVOYAGER_PORT:-8790}"
-  set_ LONEVOYAGER_HOSTNAME "${LONEVOYAGER_HOSTNAME:-}"; set_ LONEVOYAGER_CERTS "${LONEVOYAGER_CERTS:-}"
+  set_ FIGMENT_ROOTS "${FIGMENT_ROOTS:-$home}"; set_ FIGMENT_PORT "${FIGMENT_PORT:-8790}"
+  set_ FIGMENT_HOSTNAME "${FIGMENT_HOSTNAME:-}"; set_ FIGMENT_CERTS "${FIGMENT_CERTS:-}"; set_ FIGMENT_TITLE "${FIGMENT_TITLE:-Figment}"
+  for k in MAX_LIVE MAX_TEAM_RUNS DEFAULT_CWD SESSIONS; do v=FIGMENT_$k; [ -z "${!v:-}" ] || set_ $v "${!v}"; done
 fi
-port=$(sed -n 's/^LONEVOYAGER_PORT=//p' $f)
+port=$(sed -n "s/^${p}_PORT=//p" $f)
 
 # The running copy belongs to root and lies outside the folders agents work in, so they cannot rewrite the site that
 # supervises them. It brings its own Node, so a system upgrade cannot break it.
-new=/opt/lonevoyager.new; rm -rf $new; mkdir $new
+new=/opt/$name.new; rm -rf $new; mkdir $new
 cp -r server dist package.json node_modules $new/; cp "$(node -p process.execPath)" $new/node
-rm -rf /opt/lonevoyager.old; [ ! -d /opt/lonevoyager ] || mv /opt/lonevoyager /opt/lonevoyager.old
-mv $new /opt/lonevoyager
+rm -rf /opt/$name.old; [ ! -d /opt/$name ] || mv /opt/$name /opt/$name.old
+mv $new /opt/$name
 
-cat > /etc/systemd/system/lonevoyager.service <<UNIT
+cat > /etc/systemd/system/$name.service <<UNIT
 [Unit]
-Description=Lone Voyager: web interface for Claude sessions and agents
+Description=Figment: web interface for Claude sessions and agents
 After=network-online.target
 Wants=network-online.target
 
 [Service]
 User=$user
-WorkingDirectory=/opt/lonevoyager
+WorkingDirectory=/opt/$name
 EnvironmentFile=$f
 Environment=HOME=$home USER=$user LANG=C.UTF-8 SHELL=/bin/bash PATH=$home/.local/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-ExecStart=/opt/lonevoyager/node --no-warnings server/main.ts
+ExecStart=/opt/$name/node --no-warnings server/main.ts
 Restart=always
 RestartSec=3
 KillMode=mixed
@@ -60,15 +61,15 @@ OOMPolicy=continue
 [Install]
 WantedBy=multi-user.target
 UNIT
-if [ -x /usr/local/bin/cloudflared ] || command -v cloudflared >/dev/null; then cat > /etc/systemd/system/lonevoyager-tunnel.service <<UNIT
+if [ -x /usr/local/bin/cloudflared ] || command -v cloudflared >/dev/null; then cat > /etc/systemd/system/$name-tunnel.service <<UNIT
 [Unit]
-Description=Cloudflare tunnel for Lone Voyager
-After=network-online.target lonevoyager.service
+Description=Cloudflare tunnel for Figment
+After=network-online.target $name.service
 Wants=network-online.target
-ConditionPathExists=/etc/lonevoyager/tunnel.env
+ConditionPathExists=/etc/$name/tunnel.env
 
 [Service]
-EnvironmentFile=/etc/lonevoyager/tunnel.env
+EnvironmentFile=/etc/$name/tunnel.env
 ExecStart=$(command -v cloudflared || echo /usr/local/bin/cloudflared) tunnel --no-autoupdate --metrics 127.0.0.1:0 run
 DynamicUser=yes
 NoNewPrivileges=yes
@@ -81,9 +82,9 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
 fi
-systemctl daemon-reload; systemctl enable --quiet lonevoyager
-if grep -q '^LONEVOYAGER_HOSTNAME=$' $f && grep -q '^LONEVOYAGER_LOCAL_SHA256=$' $f; then ops/local-access.sh on; else systemctl restart lonevoyager; fi
-for _ in $(seq 40); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" = 403 ] && { echo "Lone Voyager is up on 127.0.0.1:$port, as $user."; exit 0; }; sleep 0.25; done
-journalctl -u lonevoyager -n 20 --no-pager
-[ ! -d /opt/lonevoyager.old ] || echo "The previous copy is in /opt/lonevoyager.old." >&2
+systemctl daemon-reload; systemctl enable --quiet $name
+if grep -q "^${p}_HOSTNAME=\$" $f && grep -q "^${p}_LOCAL_SHA256=\$" $f; then ops/local-access.sh on; else systemctl restart $name; fi
+for _ in $(seq 40); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" = 403 ] && { echo "$name is up on 127.0.0.1:$port, as $user."; exit 0; }; sleep 0.25; done
+journalctl -u $name -n 20 --no-pager
+[ ! -d /opt/$name.old ] || echo "The previous copy is in /opt/$name.old." >&2
 exit 1

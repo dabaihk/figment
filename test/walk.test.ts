@@ -4,7 +4,7 @@ import { check, failures } from './harness.ts'
 const { chromium } = await import('playwright-core')
 const s = await seeded(18860), b = await chromium.launch()
 try {
-  const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); await c.addCookies([{ name: 'lonevoyager_local', value: s.cookie, url: s.base }])
+  const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); await c.addCookies([{ name: 'figment_local', value: s.cookie, url: s.base }])
   await c.addInitScript(() => { (window as any).SpeechRecognition = (window as any).webkitSpeechRecognition = class { constructor() { (window as any).recogniser = this } start() {} stop() { setTimeout(() => (this as any).onend?.()) } abort() {} } })
   const p = await c.newPage(); p.setDefaultTimeout(8000); p.on('pageerror', (e: any) => check('no script error', false, e.message))
   // the queue: answer in place

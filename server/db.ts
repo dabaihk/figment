@@ -1,9 +1,9 @@
 import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
-import { chmodSync } from 'node:fs'
+import { chmodSync, existsSync } from 'node:fs'
 import { config } from './config.ts'
 
-const file = join(config.dataDir, 'lonevoyager.db')
+const before = join(config.dataDir, 'lonevoyager.db'), file = existsSync(before) ? before : join(config.dataDir, 'figment.db')
 const db = new DatabaseSync(file)
 chmodSync(file, 0o600)
 db.exec(`

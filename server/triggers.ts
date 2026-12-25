@@ -1,4 +1,4 @@
-// What starts work without a person: a schedule, an interval, an event inside lonevoyager, a hook call from this
+// What starts work without a person: a schedule, an interval, an event inside figment, a hook call from this
 // machine, a new commit, or a changed file. All of them end in the same place: a task for an agent, a check-in, or a message.
 import { Cron } from 'croner'
 import { randomBytes } from 'node:crypto'

@@ -1,12 +1,15 @@
 // The ship's language, all in one place. You are the captain, the agents are the crew.
 // To run a plainer ship, change the words here and nowhere else.
 export const say = {
+  slogan: 'They were once imaginary.', myCrew: 'My figment crew',
   home: 'Bridge', team: 'Crew', orders: 'Standing orders', ordersShort: 'Orders', log: "Captain's log", logShort: 'Log', scores: 'Scores',
-  you: 'Captain', calm: 'Nothing needs you, Captain', idle: 'The crew is standing by.',
+  you: 'Captain', calm: 'Nothing needs you, Captain', idle: 'The figment crew has the conn. Go touch some grass.',
   order: 'Give the order', noKeeper: 'Nobody keeps the log yet',
   approve: 'Make it so', resume: 'Engage', pause: 'All stop', paused: 'All stop: the crew starts nothing new until you say “Engage”.',
-  lost: 'Lost contact with the ship. Hailing again.', nowhere: 'Uncharted space', nowhereMore: 'There is no page at this address.',
+  lost: 'Lost contact with the ship. Hailing again.', nowhere: 'This page is imaginary', nowhereMore: 'Unlike the crew, it never became real.',
   faces: 'Faces',
+  aye: (who: string) => `Aye, Captain. ${who} is on it.`, alive: (who: string) => `It’s alive! ${who} is no longer imaginary.`, gone: (who: string) => `${who} is imaginary again.`,
+  accepted: 'Accepted. Ship it!', back: 'Sent back with your note', rested: 'Off duty. Zzz.', awake: 'Reporting for duty, Captain.',
   /** When each picture is shown. */
   moods: { calm: ['Calm', 'Standing by, or work is up next'], working: ['Working', 'Carrying out a task'], bored: ['Bored', 'Nothing to do for more than two hours'], confused: ['Confused', 'You have not answered a question yet'], happy: ['Happy', 'Finished something in the last 15 minutes'], worried: ['Worried', 'A task went wrong'], asleep: ['Asleep', 'Off duty'] } as Record<string, [string, string]>,
   priority: ['Red alert', 'Yellow alert', 'Normal', 'Low', 'Someday'],

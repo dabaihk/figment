@@ -29,7 +29,7 @@ const agentOut = (a: any) => ({ ...a, allow: JSON.parse(a.allow), enabled: !!a.e
 export const agentById = (id: string) => { const a = one('select * from agents where id=?', id); if (!a) throw new Problem('That agent does not exist.', 404); return agentOut(a) }
 /** Comments, reviews, hand-offs and filters keep an agent by name, so a new name goes into them too. */
 export function carryName(from: string, to: string) {
-  if (['you', 'a session', 'lonevoyager'].includes(from) || one('select 1 from agents where name=? and archived=0', from)) return
+  if (['you', 'a session', 'figment', 'lonevoyager'].includes(from) || one('select 1 from agents where name=? and archived=0', from)) return
   for (const [table, column] of [['tasks', 'created_by'], ['comments', 'author'], ['runs', 'reviewed_by']]) run(`update ${table} set ${column}=? where ${column}=?`, to, from)
   run(`update triggers set name=? where name=?`, `${to}'s check-in`, `${from}'s check-in`)
   for (const t of all(`select id, filter from triggers where filter<>'{}'`)) { const f = JSON.parse(t.filter); if (String(f.agent_name ?? '').toLowerCase() === from.toLowerCase()) run('update triggers set filter=? where id=?', JSON.stringify({ ...f, agent_name: to }), t.id) }
@@ -134,7 +134,7 @@ export function review(id: number, verdict: 'accept' | 'reject', note = '', by =
   const reviews = t.reviews + 1
   emit('task.rejected', `${tag(id)} ${t.title} was sent back`, { ...facts(t), note }, by)
   // Agents reviewing agents could go round for ever; after a few rounds a person decides.
-  if (by !== 'you' && reviews >= MAX_REVIEW_ROUNDS) { setStatus(id, 'blocked', { reviews }); comment(id, 'lonevoyager', `Sent back ${reviews} times. It now needs your decision.`) }
+  if (by !== 'you' && reviews >= MAX_REVIEW_ROUNDS) { setStatus(id, 'blocked', { reviews }); comment(id, 'figment', `Sent back ${reviews} times. It now needs your decision.`) }
   else setStatus(id, 'ready', { reviews })
   void dispatch()
   return taskById(id)
@@ -248,7 +248,7 @@ async function begin(t: any, a: any) {
     changed('runs')
   } catch (e: any) {
     update('runs', 'id', runId, { status: 'failed', ended_at: Date.now(), outcome: 'failed', error: String(e.message ?? e) })
-    comment(t.id, 'lonevoyager', `Could not start: ${e.message ?? e}`)
+    comment(t.id, 'figment', `Could not start: ${e.message ?? e}`)
     setStatus(t.id, 'blocked')
     emit('run.failed', `${tag(t.id)} could not start`, { ...facts(t), run: runId, error: String(e.message ?? e) }, a.id)
   }
@@ -267,13 +267,13 @@ function ended(l: Live, r: TurnResult) {
   setTimeout(() => { if (l.thread.state === 'ready' && ![...live.values()].some(x => x.thread === l.thread)) void l.thread.close(); void dispatch() }, 1500)
   if (t.status === 'running') {
     if (outcome === 'failed' || outcome === 'blocked' || outcome === 'stopped') {
-      if (r.error && !l.finish) comment(t.id, 'lonevoyager', `The run ended with an error: ${r.error}`)
+      if (r.error && !l.finish) comment(t.id, 'figment', `The run ended with an error: ${r.error}`)
       setStatus(t.id, t.kind === 'review' ? 'canceled' : 'blocked')
       if (t.kind === 'review') handBack(t)
     } else if (outcome === 'again' && t.iteration + 1 < t.loop_max) setStatus(t.id, 'ready', { iteration: t.iteration + 1, not_before: Date.now() + t.loop_delay * 60_000 })
     else {
       const iteration = t.iteration + (t.loop_max ? 1 : 0)
-      if (outcome === 'again') comment(t.id, 'lonevoyager', `Reached its limit of ${t.loop_max} rounds before the stop condition was met.`)
+      if (outcome === 'again') comment(t.id, 'figment', `Reached its limit of ${t.loop_max} rounds before the stop condition was met.`)
       const lead = a.review === 'lead' && a.reports_to && t.kind === 'task' ? one('select * from agents where id=? and enabled=1 and archived=0', a.reports_to) : undefined
       if (t.kind !== 'task' || a.review === 'none') { setStatus(t.id, 'done', { iteration }); if (t.kind === 'review') handBack(t) }
       else {
@@ -288,7 +288,7 @@ function ended(l: Live, r: TurnResult) {
   changed('runs', 'tasks')
 }
 /** A lead that finished without a verdict leaves the decision to the person. */
-function handBack(t: any) { const s = t.subject_id && taskById(t.subject_id); if (s && s.status === 'review') { comment(s.id, 'lonevoyager', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
+function handBack(t: any) { const s = t.subject_id && taskById(t.subject_id); if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
 function stopRun(runId: number, _to: string) { const l = live.get(runId); if (!l) return; l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }; void l.thread.stop() }
 export function setPaused(p: boolean) { setSetting('paused', p); changed('settings'); emit(p ? 'team.paused' : 'team.resumed', p ? 'The team was paused' : 'The team was resumed'); if (!p) void dispatch() }
 
@@ -363,11 +363,11 @@ export function startTeam() {
   extensions.mcp = t => ({ crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: crewTools(t) as any, alwaysLoad: true } as any) })
   // Runs that were under way when the service stopped cannot be picked up mid-turn.
   for (const r of all(`select * from runs where status='running'`)) {
-    update('runs', 'id', r.id, { status: 'stopped', ended_at: Date.now(), outcome: 'stopped', error: 'Lone Voyager restarted during this run.' })
+    update('runs', 'id', r.id, { status: 'stopped', ended_at: Date.now(), outcome: 'stopped', error: 'Figment restarted during this run.' })
     if (one('select status from tasks where id=?', r.task_id)?.status === 'running') {
       // A task that takes the service down with it must not do so again and again.
-      const again = one<{ n: number }>(`select count(*) n from runs where task_id=? and error like 'Lone Voyager restarted%'`, r.task_id)!.n < 2
-      comment(r.task_id, 'lonevoyager', again ? 'Lone Voyager restarted during this run. It was queued again.' : 'Lone Voyager restarted during this run for the second time, so the task waits for you.')
+      const again = one<{ n: number }>(`select count(*) n from runs where task_id=? and error like '% restarted during this run.'`, r.task_id)!.n < 2
+      comment(r.task_id, 'figment', again ? 'Figment restarted during this run. It was queued again.' : 'Figment restarted during this run for the second time, so the task waits for you.')
       setStatus(r.task_id, again ? 'ready' : 'blocked')
     }
   }

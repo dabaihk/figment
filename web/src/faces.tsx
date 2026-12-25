@@ -7,13 +7,15 @@ import { say } from './voice.ts'
 
 const MOODS = Object.keys(say.moods), ACCEPT = 'image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml'
 const Pic = ({ src }: { src?: string }) => src ? <span className="pic"><img src={src} alt="" /></span> : <span className="pic none"><L.ImageOff size={24} strokeWidth={1.5} /></span>
+const GROUP = [['studio', 'In the studio'], ['new-crew', 'The new crew'], ['new-moods', 'The new crew, every mood'], ['everyone', 'Everyone, every mood']]
 const back: [string, string] = ['/team/faces', say.faces]
 
 export function Faces() {
   const faces = useFaces(), agents = useAgents()
   if (!faces || !agents) return <Loading />
-  return <div className="page"><Head back={['/team', say.team]} title={say.faces} sub="Who the crew can look like. Every picture can be replaced with your own."><Button kind="main" icon={L.Plus} onClick={() => go('/team/faces/new')}>New person</Button></Head>
-    <div className="people">{faces.map(f => { const worn = agents.filter(a => a.face === f.id); return <Link key={f.id} to={`/team/faces/${f.id}`} className="card person"><Pic src={f.moods.calm} /><b>{f.name}</b><small>{f.trait}</small><small>{worn.length ? worn.map(a => a.name).join(', ') : 'Nobody wears it'}</small></Link> })}</div></div>
+  return <div className="page"><Head back={['/team', say.team]} title={say.faces} sub="Who your figments can look like. Every picture can be replaced with your own."><Button kind="main" icon={L.Plus} onClick={() => go('/team/faces/new')}>New person</Button></Head>
+    <div className="people">{faces.map(f => { const worn = agents.filter(a => a.face === f.id); return <Link key={f.id} to={`/team/faces/${f.id}`} className="card person"><Pic src={f.portrait ?? f.moods.calm} /><b>{f.name}</b><small>{f.trait}</small><small>{worn.length ? worn.map(a => a.name).join(', ') : 'Nobody wears it'}</small></Link> })}</div>
+    <section className="sec"><header><h2>Group pictures</h2></header><div className="gallery">{GROUP.map(([f, l]) => <a key={f} href={`/art/${f}.webp`} target="_blank" rel="noreferrer" className="card"><img src={`/art/${f}.webp`} alt="" loading="lazy" /><span>{l}</span></a>)}</div></section></div>
 }
 
 export function FacePage({ id }: { id: string }) {
@@ -27,7 +29,7 @@ export function FacePage({ id }: { id: string }) {
   }
   return <div className="page"><Head back={back} title={f.name} sub={f.trait}>{(!f.shipped || f.changed.length > 0) && <Button kind="quiet" icon={f.shipped ? L.Undo2 : L.Trash2} onClick={drop}>{f.shipped ? 'Put the originals back' : 'Delete'}</Button>}<Button kind="main" icon={L.ImageUp} onClick={() => go(`/team/faces/${id}/edit`)}>Change pictures</Button></Head>
     <div className="moods">{MOODS.map(m => <div key={m} className="card mood"><Pic src={f.moods[m] ?? f.moods.calm} /><b>{say.moods[m][0]}</b><small>{say.moods[m][1]}{!f.moods[m] && '. No picture yet, so the calm one is shown'}</small></div>)}</div>
-    <p className="muted" style={{ marginTop: 16 }}>{worn.length ? <>Worn by {worn.map((a, i) => <span key={a.id}>{i > 0 && ', '}<Link to={`/team/${a.id}`}>{a.name}</Link></span>)}.</> : 'Nobody wears this face. Choose it when you edit an agent.'}</p></div>
+    <p className="muted" style={{ marginTop: 16 }}>{worn.length ? <>Worn by {worn.map((a, i) => <span key={a.id}>{i > 0 && ', '}<Link to={`/team/${a.id}`}>{a.name}</Link></span>)}.</> : 'Nobody wears this face. Choose it when you edit an agent.'}</p>{f.sheet && !f.changed.length && <section className="sec"><header><h2>Character sheet</h2></header><a href={f.sheet} target="_blank" rel="noreferrer"><img className="sheet card" src={f.sheet} alt={`${f.name} in seven moods, with a palette`} loading="lazy" /></a></section>}</div>
 }
 
 const url = (f: Blob) => new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => no(new Error('That file could not be read.')); r.readAsDataURL(f) })

@@ -3,9 +3,9 @@ import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { boot, check, failures } from './harness.ts'
 const s = await boot(18845), { api, until, watch, turn, work } = s, id = randomUUID()
-process.env.LONEVOYAGER_DATA = `${s.dir}/client`
+process.env.FIGMENT_DATA = `${s.dir}/client`
 const { config } = await import('../server/config.ts'), claude = config.claudePath
-// Started through a shell, so it is not a child of lonevoyager.
+// Started through a shell, so it is not a child of figment.
 const p = spawn(claude, ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--session-id', id], { cwd: work, env: { ...s.env, PATH: process.env.PATH! } })
 let out = ''; p.stdout.on('data', d => out += d); p.stderr.on('data', d => out += d)
 const say = (text: string) => p.stdin.write(JSON.stringify({ type: 'user', message: { role: 'user', content: text } }) + '\n'), row = async () => (await api('GET', '/api/threads')).find((t: any) => t.id === id)

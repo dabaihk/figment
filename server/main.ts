@@ -49,7 +49,7 @@ const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Mi
 on('GET', '/api/state', async c => ({
   who: c.who, account: await readAccount(), limits: setting('limits', {}), paused: setting('paused', false), mission: setting('mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
   models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: config.defaultCwd, asks: T.pendingAsks(), live: team.liveRuns(), spend: stats.spend(),
-  slots: { used: T.liveThreads().length, max: config.maxLive, team: config.maxTeamRuns }, port: config.port, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - available() / totalmem() },
+  slots: { used: T.liveThreads().length, max: config.maxLive, team: config.maxTeamRuns }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - available() / totalmem() },
   folders: [...new Set(T.listThreads().map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
 const available = () => { try { return Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))![1]) * 1024 } catch { return freemem() } }
@@ -142,7 +142,7 @@ const HEADERS = {
   'content-security-policy': "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
   'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY',
 }
-const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png' }
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.woff2': 'font/woff2', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.webp': 'image/webp' }
 const dist = join(import.meta.dirname, '../dist')
 const send = (res: ServerResponse, code: number, body: unknown) => { res.writeHead(code, { ...HEADERS, 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(body ?? {})) }
 async function readText(req: IncomingMessage, max: number) {
@@ -162,10 +162,10 @@ const server = createServer(async (req, res) => {
     const h = /^\/hooks\/([\w-]{20,})$/.exec(path)
     if (h && req.method === 'POST' && auth.isLocalHost(req)) { trig.hook(h[1], await readBody(req, 200_000)); return send(res, 202, { accepted: true }) }
     if (path === '/local' && config.localSha && auth.isLocalHost(req)) {
-      if (req.method !== 'POST') { res.writeHead(200, { ...HEADERS, 'content-type': TYPES['.html'] }); return res.end('<form method="post"><label>Local token <input name="token" type="password" autofocus></label> <button>Open</button></form>') }
+      if (req.method !== 'POST') { res.writeHead(200, { ...HEADERS, 'content-type': TYPES['.html'] }); return res.end('<title>Figment</title><h1>Figment</h1><p>They were once imaginary. You need a token to meet them.</p><form method="post"><label>Local token <input name="token" type="password" autofocus></label> <button>Open</button></form>') }
       const visit = auth.localLogin(new URLSearchParams(await readText(req, 2000)).get('token') ?? '')
       if (!visit) return send(res, 403, { error: 'Wrong token.' })
-      res.writeHead(303, { 'set-cookie': `lonevoyager_local=${visit}; HttpOnly; SameSite=Strict; Path=/`, location: '/' }); return res.end()
+      res.writeHead(303, { 'set-cookie': `figment_local=${visit}; HttpOnly; SameSite=Strict; Path=/`, location: '/' }); return res.end()
     }
     const who = auth.identify(req)
     if (!who) return send(res, 403, { error: 'A client certificate on the access list is needed.' })
@@ -173,7 +173,7 @@ const server = createServer(async (req, res) => {
     if (path === '/api/raw') { const f = files.raw(need(url.searchParams.get('path'), 'path')); res.writeHead(200, { ...HEADERS, 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` }); return res.end(f.body) }
     if (path === '/api/journal.md') { res.writeHead(200, { ...HEADERS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="captains-log.md"' }); return res.end(journal.markdown()) }
     if (path.startsWith('/api/')) {
-      if (req.method !== 'GET' && (!auth.ownPage(req) || req.headers['x-lonevoyager'] !== '1')) return send(res, 403, { error: 'This request did not come from the site itself.' })
+      if (req.method !== 'GET' && (!auth.ownPage(req) || req.headers['x-figment'] !== '1')) return send(res, 403, { error: 'This request did not come from the site itself.' })
       for (const r of routes) {
         const m = r.method === req.method && r.match.exec(path)
         if (m) return send(res, 200, await r.run({ q: url.searchParams, body: req.method === 'GET' ? {} : await readBody(req), p: m.slice(1), who }))
@@ -243,7 +243,7 @@ function connect(ws: WebSocket) {
 
 faces.castCrew(); attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
 server.listen(config.port, '127.0.0.1', () => {
-  console.log(`Lone Voyager on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
+  console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)
 })
 let stopping = false

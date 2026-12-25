@@ -17,13 +17,13 @@ export const isLocalHost = (r: IncomingMessage) => LOCAL.test(header(r, 'host').
 export function identify(r: IncomingMessage): Who | undefined {
   const host = header(r, 'host').toLowerCase()
   if (config.hostname && host === config.hostname) {
-    if (!known(header(r, 'x-lonevoyager-edge'), config.edgeSha) || header(r, 'x-lonevoyager-verified') !== 'true') return
-    const print = header(r, 'x-lonevoyager-fingerprint').toLowerCase().replaceAll(':', ''), name = config.certs.get(print)
+    if (!known(header(r, `x-${config.wire}-edge`), config.edgeSha) || header(r, `x-${config.wire}-verified`) !== 'true') return
+    const print = header(r, `x-${config.wire}-fingerprint`).toLowerCase().replaceAll(':', ''), name = config.certs.get(print)
     if (!name) console.warn(`refused: certificate ${print.slice(0, 16) || '(none)'} is not on the list`)
     return name ? { name, via: 'certificate' } : undefined
   }
   if (!config.localSha || !isLocalHost(r)) return
-  const until = visits.get(cookie(r, 'lonevoyager_local'))
+  const until = visits.get(cookie(r, 'figment_local'))
   if ((until && until > Date.now()) || known(header(r, 'authorization').replace(/^Bearer /, ''), config.localSha)) return { name: 'local', via: 'local' }
 }
 /** A browser sends the certificate with requests other sites start, so anything that changes state must come from our own pages. */
