@@ -116,7 +116,7 @@ export function updateTask(id: number, body: any, by = 'you') {
   if (p.status === 'running' && old.status !== 'running') p.status = 'ready' // the dispatcher starts it
   if (p.status === 'ready' && !(p.agent_id ?? old.agent_id)) throw new Problem('Assign an agent first, then the task can start.')
   if (p.depends?.includes(id)) throw new Problem('A task cannot wait for itself.')
-  if (old.status === 'running' && p.status && p.status !== 'running') stopRun(old.last_run, p.status)
+  if (old.status === 'running' && p.status && p.status !== 'running') void stopRun(old.last_run, p.status)
   update('tasks', 'id', id, { ...p, updated_at: Date.now(), ...(p.status === 'done' && old.status !== 'done' ? { done_at: Date.now() } : {}) })
   const t = taskById(id)
   if (p.status && t.status !== old.status) moved(t, by)
@@ -234,6 +234,8 @@ async function round() {
     if ([...live.values()].filter(l => l.thread.state !== 'waiting').length >= capacity().crew || !hasRoom() || overLimit(held([...live.values()]))) return
     if (!isOpen(t.project) || own(t.project, 'paused', false)) continue
     const a = one('select * from agents where id=? and enabled=1 and archived=0', t.agent_id)
+    // Started again while its last run is still stopping: that one ends first.
+    if ([...live.values()].some(l => l.taskId === t.id)) continue
     const mine = [...live.values()].filter(l => l.agent.id === a?.id)
     if (!a || mine.length >= atOnce(a)) continue
     if (a.day_budget > 0 && spentToday(a.id) + held(mine) >= a.day_budget) continue
@@ -325,7 +327,14 @@ function ended(l: Live, r: TurnResult) {
 }
 /** A lead that finished without a verdict leaves the decision to the person. */
 function handBack(t: any) { const s = t.subject_id && taskById(t.subject_id); if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
-function stopRun(runId: number, _to: string) { const l = live.get(runId); if (!l) return; l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }; void l.thread.stop() }
+async function stopRun(runId: number, _to: string) {
+  const l = live.get(runId); if (!l) return
+  l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }
+  await l.thread.stop()
+  // Between two turns, waiting for work in the background, it has no turn whose end would end the run.
+  if (live.get(runId) === l) await l.thread.close()
+  if (live.get(runId) === l) ended(l, { ok: false, text: '', error: '', cost: 0, turns: 0, tokensIn: 0, tokensOut: 0, background: 0, interrupted: true })
+}
 export function setPaused(project: string, p: boolean) { setOwn(project, 'paused', p); changed('settings'); emit(p ? 'team.paused' : 'team.resumed', p ? 'The team was paused' : 'The team was resumed', { project }); if (!p) void dispatch() }
 
 // ---------------------------------------------------------------- tools
