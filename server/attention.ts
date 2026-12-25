@@ -5,7 +5,7 @@
 import { all, one, run, update } from './db.ts'
 import { bus, changed } from './bus.ts'
 import { own, setOwn } from './projects.ts'
-import { pendingAsks, thread } from './threads.ts'
+import { needless, pendingAsks, projectOfThread, thread } from './threads.ts'
 
 const now = () => Date.now()
 // ---------------------------------------------------------------- how long work waited for the person
@@ -55,6 +55,12 @@ export function queue(project: string) {
   }
   for (const f of all('select id, name, status, error, result, ended_at from flows where project=? and unread=1', project)) items.push({ ...none, key: `flow:${f.id}`, level: 'read', kind: 'flow', priority: f.status === 'failed' ? 1 : 2, title: `${f.name} ${f.status === 'failed' ? 'failed' : 'is done'}`, line: (f.error || f.result).slice(0, 240), since: f.ended_at, body: (f.error || f.result).slice(0, 20_000), link: `/workflows/runs/${f.id}` })
   for (const m of all(`select m.*, c.kind, c.name from deliveries d join messages m on m.id=d.message_id join channels c on c.id=m.channel_id where d.reader='you' and d.read_at is null and m.project=? order by m.id desc limit 50`, project)) items.push({ ...none, key: `message:${m.id}`, level: 'read', kind: 'message', title: `${m.author} wrote ${m.kind === 'direct' ? 'to you' : `in #${m.name}`}`, line: m.body.slice(0, 240), since: m.created_at, agent: m.author_id, body: m.body, link: `/comms/${m.channel_id}` })
+  // A conversation that ended with something only the person can settle. A task that waits for them says so itself.
+  const waiting = new Set(items.filter(i => i.level === 'decide').map(i => i.thread))
+  for (const t of all(`select t.*, a.name agent from threads t left join agents a on a.id=t.agent_id where t.needs<>'' and t.archived=0`)) {
+    if (waiting.has(t.id) || projectOfThread(t.id, t.cwd) !== project) continue
+    items.push({ ...none, key: `needs:${t.id}:${t.needs_at}`, level: 'decide', kind: 'needs', title: t.title || 'A session', line: t.needs.replace(/[#*`>]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 240), since: t.needs_at, agent: t.agent_id, thread: t.id, body: t.needs, link: main(t.id) })
+  }
   // A session of the captain's own that finished shows as unread in the list of sessions. Only what stands still comes here.
   const asleep = new Map(all('select key, until from snoozes where until>?', now()).map(s => [s.key, s.until]))
   // Decisions first; among them urgent ones, then those that hold up other work, then the longest waiting.
@@ -86,6 +92,7 @@ export function markRead(keys: string[], unread = false) {
     if (kind === 'report') run('update reports set read_at=? where id=?', unread ? null : now(), Number(id))
     if (kind === 'flow') run('update flows set unread=? where id=?', unread ? 1 : 0, Number(id))
     if (kind === 'message') run(`update deliveries set read_at=? where reader='you' and message_id=?`, unread ? null : now(), Number(id))
+    if (kind === 'needs' && !unread) needless(id.split(':')[0])
     if (kind === 'thread') update('threads', 'id', id, { unread })
   }
   changed('attention', 'tasks', 'reports', 'threads', 'messages', 'flows')
@@ -101,6 +108,11 @@ export function startAttention() {
       const open = new Map(pendingAsks().map(a => [`ask:${a.id}`, a]))
       for (const [k, a] of open) { const t = thread(a.thread); waitStart(k, a.kind, t.agentId ?? null, t.project); if (t.taskId) run('update waits set task_id=? where key=?', t.taskId, k) }
       for (const w of all(`select key from waits where ended_at is null and key like 'ask:%'`)) if (!open.has(w.key)) waitEnd(w.key)
+    }
+    if (['attention', 'threads'].some(w => what.includes(w))) {
+      const open = new Map(all(`select id, needs_at, agent_id, cwd from threads where needs<>'' and archived=0`).map(t => [`needs:${t.id}:${t.needs_at}`, t]))
+      for (const [k, t] of open) waitStart(k, 'needs', t.agent_id, projectOfThread(t.id, t.cwd))
+      for (const w of all(`select key from waits where ended_at is null and key like 'needs:%'`)) if (!open.has(w.key)) waitEnd(w.key)
     }
     if (['asks', 'tasks', 'reports', 'threads', 'runs'].some(w => what.includes(w)) && !what.includes('attention')) changed('attention')
   })

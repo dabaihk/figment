@@ -382,6 +382,15 @@ function crewTools(t: Thread) {
       const l = mine()
       return `Filed as report ${fileReport({ ...a, run_id: l?.runId, task_id: t.taskId, agent_id: t.agentId, project: t.project }, t.agentId ? author() : 'A session', l ? taskById(l.taskId).depth : 0, t.agentId ?? t.id)}.`
     })),
+    tool('wait_for_captain', 'Puts what you need from the person on their list of decisions, where they see it without opening this conversation. Call it right before you end a turn that cannot go on without them: a decision, an approval, access, something only they can do. It does not wait; end your turn after it, and their answer comes as the next message. Not for a finished result, and not for offers of more work. During a task use AskUserQuestion or finish_task with outcome "blocked" instead.', {
+      need: z.string().describe('What you need and why, with your recommendation. It must make sense without the conversation.'),
+    }, guard(a => {
+      const l = mine()
+      if (l && !l.finish) throw new Problem('A task is under way. Ask with AskUserQuestion, or hand it in with outcome "blocked".')
+      if (!t.human && one('select branch from threads where id=?', t.id)?.branch === 'side') throw new Problem('This is a side chat of your own. Put it into your answer.')
+      if (!a.need.trim()) throw new Problem('Say what you need.')
+      t.need = a.need.trim().slice(0, 2000); return 'It is on their list once your turn ends. End your turn now.'
+    })),
   ]
   base.push(...toolsForAll.flatMap(f => f(t)))
   if (!t.agentId) return base

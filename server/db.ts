@@ -94,7 +94,7 @@ create table if not exists settings(key text primary key, value text not null);
 `)
 
 // Columns that came later, for databases made before them.
-for (const [table, column, type] of [['agents', 'duty', "text not null default ''"], ['agents', 'face', "text not null default ''"], ['threads', 'parent_id', 'text'], ['threads', 'parent_at', 'text'], ['threads', 'branch', "text not null default ''"], ['threads', 'merged_at', 'integer'],
+for (const [table, column, type] of [['agents', 'duty', "text not null default ''"], ['agents', 'face', "text not null default ''"], ['threads', 'parent_id', 'text'], ['threads', 'parent_at', 'text'], ['threads', 'branch', "text not null default ''"], ['threads', 'merged_at', 'integer'], ['threads', 'needs', "text not null default ''"], ['threads', 'needs_at', 'integer not null default 0'],
   ['tasks', 'step_id', 'integer'], ['tasks', 'choices', "text not null default '[]'"], ['tasks', 'review', "text not null default ''"], ['tasks', 'cap', 'text'], ['runs', 'choice', 'text']])
   if (!db.prepare('select 1 from pragma_table_info(?) where name=?').get(table, column)) db.exec(`alter table ${table} add column ${column} ${type}`)
 

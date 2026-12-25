@@ -48,7 +48,7 @@ const settled = (t: Thread, ms: number) => new Promise<TurnResult>((ok, no) => {
   t.on('turn', on)
 })
 const parentOf = (id: string) => { const r = row(id); if (!r?.parent_id) throw new Problem('This is not a branch of another session.'); return { r, parent: thread(r.parent_id) } }
-function close(id: string, patch: Record<string, any>) { update('threads', 'id', id, { unread: 0, ...patch }); const p = row(id)?.parent_id; if (p) try { thread(p).emit('state') } catch { /* its transcript is gone */ } changed('threads') }
+function close(id: string, patch: Record<string, any>) { update('threads', 'id', id, { unread: 0, needs: '', ...patch }); const p = row(id)?.parent_id; if (p) try { thread(p).emit('state') } catch { /* its transcript is gone */ } changed('threads') }
 
 /** Puts what came of a branch into the conversation it came from. Claude reads it there together with the next message. */
 export async function bringBack(id: string, how: 'answer' | 'summary') {

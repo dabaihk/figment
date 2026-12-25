@@ -57,6 +57,8 @@ function reply(body: any): Block[] {
   if (/Write the note that goes back/.test(prompt)) return say('Summary: use port 8080.')
   const to = /delegate to (\w+)/.exec(prompt)?.[1]
   if (to) return step === 0 ? crew('create_task', { title: `Handed over to ${to}`, brief: 'x', acceptance: 'x', agent: to }) : say(last.slice(0, 300))
+  if (/needs the captain/.test(prompt)) return step === 0 ? crew('wait_for_captain', { need: 'Give the account access to the repository.' }) : say('I cannot push yet.')
+  if (/end with a question/.test(prompt)) return say('All of it is ready, and tested.\n\nShall I publish `main`? Nothing else would change.')
   if (/ask me/i.test(prompt)) return step === 0 ? use('AskUserQuestion', { questions: [{ question: 'Which colour should the button be?', header: 'Colour', multiSelect: false, options: [{ label: 'Blue', description: 'Matches the links' }, { label: 'Green', description: 'Reads as go' }] }] }) : say(`You chose: ${last.slice(0, 200)}`)
   if (/make a plan/i.test(prompt)) return step === 0 ? use('Write', { file_path: /\/\S+\/plans\/[\w-]+\.md/.exec(JSON.stringify(msgs))?.[0], content: '# Plan\n\n1. Read the code\n2. Change the header\n3. Run the tests\n' }) : step === 1 ? use('ExitPlanMode', {}, 'Here is what I propose.') : say(/approved/i.test(last) ? 'The plan was approved. Starting now.' : 'I will change the plan.')
   if (/write a file/i.test(prompt)) return step === 0 ? use('Write', { file_path: `${folder(body)}/hello.txt`, content: 'export const title = "Research"\nexport const height = 56\n' }, 'I will write the file.') : say(/declined|denied|doesn't want/i.test(last) ? 'I did not write it.' : 'The file is written.')

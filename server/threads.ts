@@ -10,6 +10,7 @@ import { childEnv, config } from './config.ts'
 import { all, insert, one, run, setSetting, setting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
 import { projectOf } from './projects.ts'
+import { questionIn } from './question.ts'
 import { endAll, hasJobs, launch, stillRunning } from './processes.ts'
 import { externals, fileOf, Items, listFiles, parseLines, readBack, readFrom, toItems, type External, type Item } from './transcripts.ts'
 
@@ -65,6 +66,8 @@ export function trustOf(cwd: string) {
 }
 export const trust = (cwd: string) => setSetting('trusted', [...new Set([...setting<string[]>('trusted', []), cwd])])
 
+/** It was dealt with: answered, put away, or taken up in another program. */
+export function needless(id: string) { if (Number(run(`update threads set needs='' where id=? and needs<>''`, id).changes)) changed('attention') }
 let external = new Map<string, External>()
 export const externalOf = (id: string) => external.get(id)
 const threads = new Map<string, Thread>()
@@ -84,6 +87,8 @@ export class Thread extends EventEmitter {
   context = { used: 0, max: 0 }
   retry = ''
   viewers = 0
+  /** What this turn said it needs from the person, and whether the person started it. */
+  need = ''; human = false
   chain?: number; made = 0; sides = 0; private notes = 0
   /** Jobs from before a restart. Claude takes them for stopped. */
   private outlived: ReturnType<typeof stillRunning> = []
@@ -308,6 +313,10 @@ export class Thread extends EventEmitter {
     run('update threads set cost=cost+?, active_at=?, unread=? where id=?', cost, Date.now(), this.viewers ? 0 : 1, this.id)
     if (leaving) return // cut off by the restart: the next start takes it up again
     const result: TurnResult = { ok: !failed, text, error, cost, turns: m.num_turns ?? 0, tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), tokensOut: u.output_tokens ?? 0, background: this.background.length, interrupted: this.interrupted }
+    // It stands still until the person answers, also when nothing but its last words say so.
+    const need = failed ? '' : this.need || (this.human ? questionIn(text) : '')
+    this.need = ''
+    if (need) { run('update threads set needs=?, needs_at=? where id=?', need, Date.now(), this.id); changed('attention') }
     this.interrupted = false; this.retry = ''
     this.set('ready')
     if (!this.agentId && this.chain !== undefined) extensions.spent?.(cost)
@@ -365,6 +374,8 @@ export class Thread extends EventEmitter {
   }
   private push(text: string, images: string[], steer: boolean, from: From) {
     if (from.human) { this.chain = undefined; this.made = this.sides = 0 } else if (from.chain !== undefined) this.chain = from.chain
+    if (!steer) { this.human = !!from.human; this.need = '' }
+    needless(this.id)
     const uuid = randomUUID()
     const content: any[] = images.map(d => { const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(d); if (!m) throw new Problem('Only PNG, JPEG, GIF and WebP images can be attached.'); return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } } })
     if (this.outlived.length) content.push({ type: 'text', text: `<system-reminder>The program around this session was restarted. Background commands of yours outlived it and are still running, whatever a notification says about them: ${this.outlived.map(o => `${o.jobs.map(j => `"${j}"`).join(', ')} (process ${o.pids.join(', ')})`).join('; ')}. You will not be told when they end; look at their output file or process. Do not start them a second time.</system-reminder>` })
@@ -491,7 +502,7 @@ function row(t: Thread) {
   if (!one('select id from threads where id=?', t.id)) insert('threads', { id: t.id, cwd: t.cwd || config.defaultCwd, mode: 'default', created_at: Date.now(), active_at: Date.now() })
 }
 export function mark(id: string, p: { pinned?: boolean; archived?: boolean; unread?: boolean }) {
-  const t = thread(id); if (!t.cwd) t.load(); row(t); update('threads', 'id', id, p); changed('threads')
+  const t = thread(id); if (!t.cwd) t.load(); row(t); update('threads', 'id', id, p); if (p.archived) needless(id); changed('threads')
 }
 /** For a session that may never have been opened here. */
 export const projectOfThread = (id: string, cwd?: string) => one('select project from threads where id=?', id)?.project || projectOf(cwd ?? listFiles().find(f => f.id === id)?.cwd ?? '')
@@ -523,6 +534,7 @@ export function watchSessions() {
     for (const [id, e] of now) {
       const before = external.get(id)
       if (before?.status !== e.status) {
+        if (e.status === 'busy') needless(id)
         threads.get(id)?.emit('state'); changed('threads')
         if (before?.status === 'busy' && e.status === 'idle') emit('session.idle', `${e.name || 'A session'} finished in ${appName(e.app)}`, { thread: id, project: projectOfThread(id), name: e.name, app: e.app }, id)
       }
