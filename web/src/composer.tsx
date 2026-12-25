@@ -30,7 +30,7 @@ export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocu
   useEffect(() => { setAt(0) }, [pop?.q, pop?.kind])
   // Spoken words go in at the cursor, which then moves behind them.
   const latest = useRef(text); latest.current = text
-  const d = useDictation(w => { const c = document.activeElement === box.current ? box.current!.selectionStart : latest.current.length, head = join(latest.current.slice(0, c), w), tail = latest.current.slice(c); setText(latest.current = head + (tail && !/^\s/.test(tail) ? ' ' : '') + tail); requestAnimationFrame(() => box.current?.setSelectionRange(head.length, head.length)) })
+  const d = useDictation(w => { const c = document.activeElement === box.current ? box.current!.selectionStart : latest.current.length, head = join(latest.current.slice(0, c), w), tail = latest.current.slice(c); setText(latest.current = head + (tail && !/^\s/.test(tail) ? ' ' : '') + tail); requestAnimationFrame(() => box.current?.setSelectionRange(head.length, head.length)) }, { get: () => latest.current, set: t => setText(latest.current = t), cwd })
   const type = (v: string, caret: number) => {
     setText(v); const before = v.slice(0, caret), m = /(^|\s)([@/])([^\s@]*)$/.exec(before)
     setPop(m && (m[2] === '@' || /^\/\S*$/.test(before)) ? { kind: m[2] as any, q: m[3], from: caret - m[3].length - 1 } : undefined)

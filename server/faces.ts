@@ -53,6 +53,14 @@ function decode(data: string) {
   if (!ext) throw new Problem('Use a PNG, JPEG, WebP, AVIF, GIF or SVG picture.')
   return { b, ext }
 }
+/** Makes the folder, and gives the two ways to change it. */
+function folder(dir: string) {
+  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  return {
+    clear: (m: string) => { for (const f of readdirSync(dir)) if (TYPES[extname(f).toLowerCase()] && f.slice(0, -extname(f).length).toLowerCase() === m) rmSync(join(dir, f)) },
+    write: (file: string, b: Buffer | string) => { const tmp = join(dir, `.${randomUUID()}`); writeFileSync(tmp, b, { mode: 0o600 }); renameSync(tmp, join(dir, file)) },
+  }
+}
 /** Saves a person. `pictures` maps a mood to a data URL, or to null for the picture it had before. */
 export function saveFace(id: string | undefined, body: { name?: unknown; trait?: unknown; pictures?: Record<string, unknown> }) {
   const old = id ? faces().find(f => f.id === id) : undefined
@@ -64,9 +72,7 @@ export function saveFace(id: string | undefined, body: { name?: unknown; trait?:
   if (!old && !put.some(p => p.m === 'calm')) throw new Problem('A person needs at least the calm picture.')
   if (old && !old.shipped && body.pictures?.calm === null) throw new Problem('The calm picture stands in for every missing one, so it has to stay.')
   if (!id) { const base = name.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30) || 'person', taken = new Set(faces().map(f => f.id)); id = base; for (let n = 2; taken.has(id) || existsSync(join(own, id)); n++) id = `${base}-${n}` }
-  const dir = join(own, id); mkdirSync(dir, { recursive: true, mode: 0o700 })
-  const clear = (m: string) => { for (const f of readdirSync(dir)) if (TYPES[extname(f).toLowerCase()] && f.slice(0, -extname(f).length).toLowerCase() === m) rmSync(join(dir, f)) }
-  const write = (file: string, b: Buffer | string) => { const tmp = join(dir, `.${randomUUID()}`); writeFileSync(tmp, b, { mode: 0o600 }); renameSync(tmp, join(dir, file)) }
+  const { clear, write } = folder(join(own, id))
   for (const [m, d] of given) if (d === null) clear(m)
   for (const p of put) { clear(p.m); write(p.m + p.ext, p.b) }
   write('person.json', JSON.stringify({ name, trait }))
@@ -79,6 +85,20 @@ export function dropFace(id: string) {
   if (!f.shipped) { run(`update agents set face='' where face=?`, f.id); changed('agents') }
   changed('avatars')
 }
+// The captain has one picture. Its folder starts with a dot, so it is never among the faces an agent can wear.
+const bridge = join(own, '.captain')
+/** `met` once the captain was asked for a name and a face, whatever they answered. */
+export function captain() {
+  const c = setting<{ name: string } | null>('captain', null), p = pictures(bridge).calm
+  return { met: !!c, name: c?.name ?? '', picture: p ? `/avatars/you?v=${Math.round(p.at)}` : null }
+}
+export function captainPicture() { const p = pictures(bridge).calm; return p && { body: readFileSync(p.file), type: TYPES[extname(p.file).toLowerCase()] } }
+/** What is left out stays as it was. `picture` is a data URL, or null for none. */
+export function saveCaptain(body: { name?: unknown; picture?: unknown }) {
+  const name = String(body.name ?? captain().name).replace(/\s+/g, ' ').trim().slice(0, 60), put = body.picture ? decode(String(body.picture)) : undefined
+  if (put || body.picture === null) { const { clear, write } = folder(bridge); clear('calm'); if (put) write('calm' + put.ext, put.b) }
+  setSetting('captain', { name }); changed('settings'); return captain()
+}
 /** A face nobody wears yet, if there is one. */
 export const freeFace = () => { const worn = new Set(all('select face from agents where archived=0').map(a => a.face)); return faces().find(f => !worn.has(f.id))?.id ?? '' }
 /** Names that earlier versions gave new agents, and who holds that post now. */
@@ -87,7 +107,7 @@ const CAST = 2
 /** Once per cast: every agent gets a face that exists. One whose name came with the site also gets the name that goes with the face; a name somebody chose stays. */
 export function castCrew() {
   const had = setting<number | boolean>('faces_given', false); if (had === CAST || !crew().length) return
-  const list = all('select id, name, face from agents where archived=0 order by created_at'), byId = new Map(faces().map(f => [f.id, f])), taken = new Set<string>(), wear = (id: string, face: string) => run('update agents set face=? where id=?', face, id)
+  const list = all(`select id, name, face, project from agents where archived=0 and (duty='' or face<>'') order by created_at`), byId = new Map(faces().map(f => [f.id, f])), taken = new Set<string>(), wear = (id: string, face: string) => run('update agents set face=? where id=?', face, id)
   const posted = list.filter(a => { const f = BEFORE[a.name]; if (!f || taken.has(f)) return false; taken.add(f); wear(a.id, f); return true })
   const rest = list.filter(a => !posted.includes(a) && (a.face ? !byId.has(a.face) || taken.has(a.face) : !had))
   for (const a of rest) wear(a.id, '')
@@ -95,7 +115,7 @@ export function castCrew() {
   for (const a of list.filter(a => BEFORE[a.name])) {
     const name = byId.get(one('select face from agents where id=?', a.id)!.face)?.name
     if (!name || name === a.name || one('select 1 from agents where name=? and archived=0 and id<>?', name, a.id)) continue
-    run('update agents set name=? where id=?', name, a.id); carryName(a.name, name); console.log(`${a.name} is now ${name}`)
+    run('update agents set name=? where id=?', name, a.id); carryName(a.name, name, a.project); console.log(`${a.name} is now ${name}`)
   }
   setSetting('faces_given', CAST)
 }

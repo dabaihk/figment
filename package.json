@@ -21,7 +21,7 @@
     "start": "node --no-warnings server/main.ts",
     "typecheck": "tsc -p .",
     "test": "node --no-warnings test/run.ts",
-    "test:browser": "node --no-warnings test/run.ts pages walk",
+    "test:browser": "node --no-warnings test/run.ts pages walk canvas",
     "screenshots": "node --no-warnings test/screenshots.ts"
   },
   "dependencies": {
@@ -36,6 +36,7 @@
     "@lydell/node-pty": "^1.2.0-beta.19",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
+    "@xyflow/react": "^13.1.0",
     "codemirror": "^6.0.2",
     "croner": "^11.2.0",
     "cronstrue": "^3.71.0",

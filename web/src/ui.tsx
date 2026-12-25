@@ -18,6 +18,11 @@ export function Avatar({ agent, size = 32, state, mood }: { agent?: Pick<Agent, 
   if (agent && face && size >= 26) return <span className={`avatar face ${state ?? ''}`} style={{ '--s': `${size}px`, '--c': `var(--c${agent.color % 8})` } as CSSProperties} title={now && !mood ? `${agent.name}: ${now.why}` : agent.name} data-mood={m}><img src={face.moods[m] ?? face.moods.calm} alt="" draggable={false} /></span>
   return <span className={`avatar ${state ?? ''} ${agent && agent.enabled === false ? 'off' : ''}`} style={{ '--s': `${size}px`, '--c': agent ? `var(--c${agent.color % 8})` : 'var(--muted)' } as CSSProperties} title={agent?.name ?? 'You'}><I size={size * 0.52} strokeWidth={2} /></span>
 }
+/** The captain's own face, or an icon until there is one. */
+export function You({ size = 32 }: { size?: number }) {
+  const c = useAppState()?.captain
+  return c?.picture ? <span className="avatar face" style={{ '--s': `${size}px`, '--c': 'var(--muted)' } as CSSProperties} title={say.captain(c.name)}><img src={c.picture} alt="" draggable={false} /></span> : <Avatar size={size} />
+}
 export function Button({ icon: I, kind = 'plain', small, busy, children, ...p }: { icon?: Icon; kind?: 'main' | 'plain' | 'quiet' | 'bad'; small?: boolean; busy?: boolean } & ButtonHTMLAttributes<HTMLButtonElement>) {
   return <button type="button" {...p} disabled={p.disabled || busy} className={`btn ${kind} ${small ? 'small' : ''} ${children ? '' : 'only'} ${p.className ?? ''}`} aria-label={p['aria-label'] ?? (children ? undefined : p.title)}>{busy ? <L.LoaderCircle className="spin" size={small ? 14 : 16} /> : I && <I size={small ? 14 : 16} />}{children}</button>
 }
@@ -70,9 +75,15 @@ export function Overlays() {
 }
 
 // ---------------------------------------------------------------- shared facts
-export type AppState = { who: { name: string; via: string }; account: { signedIn: boolean; method: string; email: string | null; plan: string | null; ends: string | null }; limits: Record<string, any>; paused: boolean; mission: string; dayLimit: number; automatic: number; timezone: string; models: any[]; modes: string[]; efforts: string[]; roots: string[]; cwd: string; asks: any[]; live: { run: number; task: number; agent: string; thread: string; since: number }[]; spend: { teamToday: number; team7: number; runsToday: number }; slots: { used: number; max: number; crew: number; auto: number; working: number; low: boolean; chosen: { max: number; crew: number } }; port: number; title: string; host: { name: string; user: string; load: number; memory: number }; folders: string[] }
-export const useAppState = () => useApi<AppState>('/api/state', ['threads', 'asks', 'runs', 'tasks', 'account', 'settings', 'agents']).data
+export type Project = { id: string; name: string; folder: string; home: boolean; agents: number; decide: number }
+export const useProjects = () => useApi<Project[]>('/api/projects', ['projects', 'agents', 'attention'])
+export type Captain = { met: boolean; name: string; picture: string | null }
+export type AppState = { who: { name: string; via: string }; captain: Captain; account: { signedIn: boolean; method: string; email: string | null; plan: string | null; ends: string | null }; limits: Record<string, any>; paused: boolean; project: Project; projects: string; mission: string; dayLimit: number; automatic: number; timezone: string; models: any[]; modes: string[]; efforts: string[]; roots: string[]; cwd: string; asks: any[]; live: { run: number; task: number; agent: string; thread: string; since: number }[]; spend: { teamToday: number; team7: number; runsToday: number }; slots: { used: number; max: number; crew: number; auto: number; working: number; low: boolean; chosen: { max: number; crew: number } }; port: number; title: string; host: { name: string; user: string; load: number; memory: number }; folders: string[] }
+export const useAppState = () => useApi<AppState>('/api/state', ['threads', 'asks', 'runs', 'tasks', 'account', 'settings', 'agents', 'projects']).data
+/** The crew. */
 export const useAgents = () => useApi<Agent[]>('/api/agents', ['agents']).data
+/** The crew and what is built in, such as the log keeper: for looking up who did something. */
+export const useEveryone = () => useApi<Agent[]>('/api/agents?all=1', ['agents']).data
 export type Task = { id: number; title: string; brief: string; acceptance: string; kind: string; status: string; priority: number; agent_id: string | null; cwd: string | null; parent_id: number | null; depends: number[]; labels: string[]; created_by: string; trigger_id: string | null; loop_max: number; loop_delay: number; loop_until: string; iteration: number; reviews: number; not_before: number; unread: number; subject_id: number | null; worktree: string | null; position: number; created_at: number; updated_at: number; runs: number; last_run: number | null; thread_id: string | null; summary: string | null; cost: number; comments: number; reports: number }
 export type Run = { id: number; task_id: number; agent_id: string; thread_id: string | null; reason: string; status: string; started_at: number; ended_at: number | null; cost: number; turns: number; tokens_in: number; tokens_out: number; outcome: string | null; summary: string; error: string; verdict: string | null; score: number | null; rating: number | null; note: string; reviewed_by: string | null; title?: string; kind?: string }
 export const STATUS: Record<string, { label: string; icon: Icon; tone: string }> = {

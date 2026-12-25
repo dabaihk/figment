@@ -7,6 +7,8 @@ const textOf = (c: any): string => typeof c === 'string' ? c : (c ?? []).map((b:
 const folder = (body: any) => /Primary working directory: (\S+)/.exec(JSON.stringify(body).replaceAll('\\n', '\n'))?.[1]
 function reply(body: any): Block[] {
   const tools = new Set((body.tools ?? []).map((t: any) => t.name)), msgs = body.messages ?? []
+  const dictated = /<dictated>\n([\s\S]*)\n<\/dictated>/.exec(msgs.map((m: any) => textOf(m.content)).join('\n'))?.[1]
+  if (dictated) return [{ type: 'text', text: /answer me/.test(dictated) ? 'Sure, happy to' : dictated.replaceAll('cloud code', 'Claude Code') }]
   if (!tools.size) return [{ type: 'text', text: '{"title":"Mock title"}' }]
   // The prompt being answered: the last user message that is not only tool results.
   let at = msgs.length - 1
@@ -22,6 +24,10 @@ function reply(body: any): Block[] {
       const id = /Then call review_task for (T-\d+)/.exec(prompt)![1], bad = /DRAFT ONLY/.test(prompt)
       return step === 0 ? crew('review_task', { task: id, verdict: bad ? 'reject' : 'accept', score: bad ? 40 : 88, reason: bad ? 'It is only a draft. Finish it.' : 'All criteria are met.' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: 'Reviewed.' }) : say('Review done.')
     }
+    if (/## Choose how it goes on/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'done', summary: 'I looked at it.' }) : step === 1 ? crew('finish_task', { outcome: 'done', choice: /second version/.test(prompt) ? 'Good' : 'Needs work', summary: /second version/.test(prompt) ? 'It is good.' : 'Add the footer.' }) : say('Decided.')
+    if (/builds a page/.test(prompt)) return step === 0 ? crew('finish_task', { outcome: 'done', summary: /Add the footer/.test(prompt) ? 'second version' : 'first version' }) : say('Built.')
+    if (/^You have messages/m.test(prompt)) return step === 0 && /ping/.test(prompt) ? crew('post_message', { to: /direct message\] The person/.test(prompt) ? 'captain' : /\] (\w+): [^\n]*ping/.exec(prompt)?.[1] ?? '#general', body: 'pong' }) : step < 2 ? crew('finish_task', { outcome: 'done', summary: 'Answered.' }) : say('Done.')
+    const tells = /tells (\S+) “(.+?)”/.exec(prompt); if (tells) return step === 0 ? crew('post_message', { to: tells[1], body: tells[2] }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: last.slice(0, 200) }) : say('Told.')
     if (/make a detour/.test(prompt)) return step === 0 ? crew('side_chat', { request: 'Look up the port', keep: 'result' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: `The detour said: ${last.slice(0, 200)}` }) : say('Handed in.')
     if (/Call read_chronicle/.test(prompt)) {
       const to = /From [\d: -]+ to ([\d-]+) ([\d:]+)\./.exec(JSON.stringify(msgs)), saw = /was asked: ([^|\\]*)/.exec(JSON.stringify(msgs))?.[1]?.trim()
@@ -56,6 +62,7 @@ function reply(body: any): Block[] {
   if (/write a file/i.test(prompt)) return step === 0 ? use('Write', { file_path: `${folder(body)}/hello.txt`, content: 'export const title = "Research"\nexport const height = 56\n' }, 'I will write the file.') : say(/declined|denied|doesn't want/i.test(last) ? 'I did not write it.' : 'The file is written.')
   if (/track steps/i.test(prompt)) return step === 0 ? use('ToolSearch', { query: 'select:TaskCreate,TaskUpdate' }) : step < 4 ? use('TaskCreate', { subject: ['Read the code', 'Change the header', 'Run the tests'][step - 1], description: 'x' }) : step === 4 ? use('TaskUpdate', { taskId: '1', status: 'completed' }) : step === 5 ? use('TaskUpdate', { taskId: '2', status: 'in_progress' }) : say('Tracking.')
   if (/slow/i.test(prompt)) return say(Array.from({ length: 60 }, (_, i) => `word${i}`).join(' '))
+  const skill = /use the skill (\S+)/.exec(prompt)?.[1]; if (skill) return step === 0 ? use('Skill', { skill }) : say('Followed the skill.')
   if (/what tools/i.test(prompt)) return say([...tools].join(' '))
   if (/standing/i.test(prompt)) return say(system.slice(-600))
   return [{ type: 'thinking', text: 'The person greets me, so a short answer is right.' }, { type: 'text', text: `Here is an answer to “${prompt.trim().slice(0, 80)}”.\n\n\`\`\`ts\nexport const answer = 42\n\`\`\`\n\nIt has **two** parts:\n\n1. The code above\n2. This list` }]

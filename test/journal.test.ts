@@ -1,4 +1,4 @@
-// The log: written by one agent, in order of time, on a schedule and on arrival, and only when there is news.
+// The log: built into every project, written in order of time when work is done and on arrival, and only when there is news.
 import { DatabaseSync } from 'node:sqlite'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { boot, check, failures } from './harness.ts'
@@ -6,19 +6,24 @@ const dir = mkdtempSync('/tmp/figment-journal-')
 let s = await boot(18855, dir)
 try {
   await s.stop()
-  const db = new DatabaseSync(`${dir}/data/figment.db`); db.exec('alter table agents drop column duty; drop table journal; drop table recaps'); db.close()
+  const db = new DatabaseSync(`${dir}/data/figment.db`); db.exec('delete from agents; delete from triggers; alter table agents drop column duty; drop table journal; drop table recaps'); db.close()
   s = await boot(18855, dir)
-  const { api, until, watch, work } = s, why = (p: Promise<any>) => p.then(() => '', (e: any) => e.message)
-  check('a database from before the log still opens', (await api('GET', '/api/briefing')).keeper === null)
-  check('without a keeper nothing is written', (await why(api('POST', '/api/journal/write'))).includes('Nobody'))
-  const nora = await api('POST', '/api/agents', { name: 'Nora', role: 'Log keeper', duty: 'journal', mode: 'dontAsk', review: 'none', cwd: work })
+  let { api, until, watch, work } = s; const why = (p: Promise<any>) => p.then(() => '', (e: any) => e.message)
+  const nora = (await api('GET', '/api/agents?all=1')).find((a: any) => a.duty === 'journal'), orders = await api('GET', '/api/triggers')
+  check('a database from before the log gets a keeper, with an order that follows the work', (await api('GET', '/api/briefing')).keeper?.id === nora.id && orders.length === 1 && orders[0].spec.type === 'task.done' && orders[0].agent_id === nora.id, orders)
+  check('it is not one of the crew', !(await api('GET', '/api/agents')).length && !(await api('GET', '/api/performance')).agents.length && (await api('GET', '/api/projects'))[0].agents === 0)
+  check('it can be turned off, not retired or put to other work', (await why(api('PUT', `/api/agents/${nora.id}`, { archived: 1 }))).includes('built in') && (await why(api('PUT', `/api/agents/${nora.id}`, { duty: '' }))).includes('built in'))
+  await api('PUT', `/api/agents/${nora.id}`, { enabled: false }); check('turned off, it writes nothing', (await why(api('POST', '/api/journal/write'))).includes('is off')); await api('PUT', `/api/agents/${nora.id}`, { enabled: true })
   check('there is one keeper at most', (await why(api('POST', '/api/agents', { name: 'Two', duty: 'journal', cwd: work }))).includes('already keeps'))
   check('a quiet time wakes nobody', (await why(api('POST', '/api/journal/write'))).includes('Nothing new') && (await api('GET', '/api/runs')).length === 0)
   const { id } = await api('POST', '/api/threads', { prompt: 'Hello, please fix the header', cwd: work }), w = await watch(id); await until('turn', async () => w.view?.state === 'ready'); await api('POST', `/api/threads/${id}/close`); await until('rest', async () => w.view?.state === 'rest')
+  await api('POST', '/api/attend'); await new Promise(r => setTimeout(r, 300)); check('a session alone does not wake it', !(await api('GET', '/api/briefing')).writing && !(await api('GET', `/api/runs?agent=${nora.id}`)).length)
+  await s.stop(); { const d = new DatabaseSync(`${dir}/data/figment.db`); d.exec(`update settings set value='1' where key='seen_at'`); d.close() } s = await boot(18855, dir); ({ api, until, watch, work } = s)
+  await api('POST', '/api/tasks', { title: 'Something to do', brief: 'x' })
   const first = await api('POST', '/api/attend'), again = await api('POST', '/api/attend')
   check('coming to the bridge is an arrival, staying is not', first.arrived === true && again.arrived === false)
   const b: any = await until('the log', async () => { const x = await api('GET', '/api/briefing'); return x.recap && !x.writing && x })
-  check('an arrival brings a fresh recap', b.recap.body.includes('header is in review') && b.keeper.name === 'Nora')
+  check('an arrival brings a fresh recap', b.recap.body.includes('header is in review') && b.keeper.name === 'Log keeper')
   check('an entry outside the time covered is refused, the right one is kept', b.entries.length === 1 && Date.now() - b.entries[0].at < 180_000, b.entries)
   check('the keeper saw what was said in the session', b.entries[0].text.includes('fix the header'), b.entries[0].text)
   const run = (await api('GET', `/api/runs?agent=${nora.id}`))[0], q = await api('GET', '/api/attention')
@@ -26,9 +31,13 @@ try {
   await new Promise(r => setTimeout(r, 2000))
   check('the log does not write about itself', (await why(api('POST', '/api/journal/write'))).includes('Nothing new'))
   const t = await api('POST', '/api/triggers', { name: 'Keep the log', kind: 'cron', spec: { cron: '30 8-23/3 * * *' }, agent_id: nora.id, action: { type: 'journal' } }); await api('POST', `/api/triggers/${t.id}/fire`)
-  check('a scheduled turn without news says so', (await api('GET', '/api/triggers'))[0].last_error.includes('Nothing new') && (await api('GET', `/api/runs?agent=${nora.id}`)).length === 1)
+  check('a scheduled turn without news says so', (await api('GET', '/api/triggers')).find((x: any) => x.id === t.id).last_error.includes('Nothing new') && (await api('GET', `/api/runs?agent=${nora.id}`)).length === 1)
+  const bo = await api('POST', '/api/agents', { name: 'Bo', role: 'Engineer', cwd: work, review: 'none' }), job = await api('POST', '/api/tasks', { title: 'Tune the cache', brief: 'Tune the cache.', agent_id: bo.id })
+  await until('the job', async () => (await api('GET', `/api/tasks/${job.id}`)).status === 'done')
+  await until('the log after it', async () => (await api('GET', `/api/runs?agent=${nora.id}`)).filter((r: any) => r.outcome === 'done').length === 2); check('finished work brings the log up to date', true)
+  check('the crew is not told about it', s.mock.seen.some((m: any) => JSON.stringify(m.system ?? '').includes('You are Bo')) && !s.mock.seen.some((m: any) => { const x = JSON.stringify(m.system ?? ''); return x.includes('You are Bo') && x.includes('Log keeper') }))
   const pages = await api('GET', '/api/journal'), md = await fetch(`${s.base}/api/journal.md`, { headers: { authorization: 'Bearer local-token-for-tests' } }).then(r => r.text())
-  check('the journal reads by day, and as a file', pages.length === 1 && pages[0].recap && pages[0].entries.length === 1 && md.startsWith("# Captain's log") && md.includes('fix the header'), md)
+  check('the journal reads by day, and as a file', pages.length === 1 && pages[0].recap && pages[0].entries.length === 2 && md.startsWith("# Captain's log") && md.includes('fix the header'), md)
   check('other agents and sessions have no pen', !s.mock.seen.some((m: any) => m.tools?.some((x: any) => x.name === 'mcp__crew__write_journal') && !JSON.stringify(m.messages).includes('read_chronicle')))
 } catch (e: any) { check(`the test ran to its end (${e.message})`, false) } finally { await s.stop(); rmSync(dir, { recursive: true, force: true }) }
 // The ship's clock, also where it jumps.

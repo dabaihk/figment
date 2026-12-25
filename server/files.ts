@@ -18,11 +18,12 @@ export function allowed(path: string): string {
   const p = resolve(path)
   if (!existsSync(p) && lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Problem('That link leads nowhere.', 403)
   const real = existsSync(p) ? realpathSync(p) : join(existsSync(dirname(p)) ? realpathSync(dirname(p)) : dirname(p), basename(p))
-  if (![...roots, worktrees].some(r => inside(real, r))) throw new Problem('That path is outside the folders this site may open.', 403)
+  if (![...rootList(), worktrees].some(r => inside(real, r))) throw new Problem('That path is outside the folders this site may open.', 403)
   if (isSecret(real)) throw new Problem('Files that hold keys or passwords are not shown here.', 403)
   return real
 }
-export const rootList = () => roots
+/** The folders from the settings, and the one new projects are kept in once there is one. */
+export const rootList = () => existsSync(config.projects) ? [...new Set([...roots, realpathSync(config.projects)])] : roots
 export function list(path: string) {
   const dir = allowed(path)
   const entries = readdirSync(dir, { withFileTypes: true }).filter(e => e.name !== '.git').slice(0, 3000).map(e => {

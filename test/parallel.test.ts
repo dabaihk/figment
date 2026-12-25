@@ -20,6 +20,7 @@ try {
   check('its mood says how many', /and 3 more$/.test((await api('GET', '/api/moods'))[ann.id].why))
   const mine = await api('POST', '/api/threads', { prompt: 'Hello meanwhile', cwd: work }), w = await s.watch(mine.id); await until('my own session', async () => w.list().some((i: any) => i.kind === 'result')); check('a session of my own runs beside them', (await state()).live.length > 0); w.close()
   await done(five); check('all of them end, none is mixed up with another', (await Promise.all(five.map(get))).every((t: any, i) => t.title === `Part ${i + 1}` && t.runList.length === 1 && t.runList[0].summary === 'It took a while.') && await most(five) === 4)
+  check('a task is told what else is under way in its folder', /Under way in the same folder/.test(JSON.stringify(s.mock.seen)) && /T-\d+ Part \d \(another session of yours\)/.test(JSON.stringify(s.mock.seen)))
   // the captain's number
   await api('PUT', '/api/settings', { max_crew: 2 }); const few = await Promise.all([1, 2, 3, 4].map(i => task(`Few ${i}`, ann))); await done(few); check('the crew keeps to the number I set', await most(few) === 2, await most(few))
   // waiting for me does not hold up others

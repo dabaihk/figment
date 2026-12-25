@@ -5,7 +5,8 @@ import { api, attempt, go, plural, toast } from './store.ts'
 import { Button, confirm, Empty, Field, Head, Link, Loading, useAgents, useFaces, type Face } from './ui.tsx'
 import { say } from './voice.ts'
 
-const MOODS = Object.keys(say.moods), ACCEPT = 'image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml'
+const MOODS = Object.keys(say.moods)
+export const ACCEPT = 'image/png,image/jpeg,image/webp,image/avif,image/gif,image/svg+xml'
 const Pic = ({ src }: { src?: string }) => src ? <span className="pic"><img src={src} alt="" /></span> : <span className="pic none"><L.ImageOff size={24} strokeWidth={1.5} /></span>
 const GROUP = [['studio', 'In the studio'], ['new-crew', 'The new crew'], ['new-moods', 'The new crew, every mood'], ['everyone', 'Everyone, every mood']]
 const back: [string, string] = ['/team/faces', say.faces]
@@ -34,7 +35,7 @@ export function FacePage({ id }: { id: string }) {
 
 const url = (f: Blob) => new Promise<string>((ok, no) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = () => no(new Error('That file could not be read.')); r.readAsDataURL(f) })
 /** A square of at most 640 pixels, cut from the top of the picture, where faces are. Drawings and moving pictures stay as they are. */
-async function prepare(f: File) {
+export async function prepare(f: File) {
   if (!ACCEPT.split(',').includes(f.type)) throw new Error(`${f.name} is not a picture this site can show.`)
   if (['image/svg+xml', 'image/gif'].includes(f.type)) return url(f)
   const b = await createImageBitmap(f).catch(() => { throw new Error(`${f.name} could not be read as a picture.`) }), side = Math.min(b.width, b.height), size = Math.min(640, side), c = document.createElement('canvas')

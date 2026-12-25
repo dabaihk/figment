@@ -9,6 +9,7 @@ import { join, sep } from 'node:path'
 import { childEnv, config } from './config.ts'
 import { all, insert, one, run, setSetting, setting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
+import { projectOf } from './projects.ts'
 import { endAll, hasJobs, launch, stillRunning } from './processes.ts'
 import { externals, fileOf, Items, listFiles, parseLines, readBack, readFrom, toItems, type External, type Item } from './transcripts.ts'
 
@@ -25,7 +26,7 @@ export type TurnResult = {
 export class Problem extends Error { status: number; constructor(message: string, status = 400) { super(message); this.status = status } }
 
 /** Closed to Claude's file tools. This guards against mistakes: a session that may run commands is root and can go round it. */
-const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...['//etc/figment*/**', '//etc/lonevoyager/**', '//var/lib/figment/**', '//var/lib/figment2/**', '//var/lib/lonevoyager/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`]), ...['//opt/figment*/**', '//opt/lonevoyager/**'].map(p => `Edit(${p})`), 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`]
+const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...['//etc/figment*/**', '//etc/lonevoyager/**', '//var/lib/figment/**', '//var/lib/figment2/**', '//var/lib/lonevoyager/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`]), ...['//opt/figment*/**', '//opt/lonevoyager/**'].map(p => `Edit(${p})`), 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`, `Edit(/${config.plugins}/**)`]
 export const MODES: Mode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
@@ -46,12 +47,12 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
 
 export type StartOptions = {
   cwd: string; prompt: string; images?: string[]; title?: string; model?: string; effort?: string; mode?: Mode
-  agentId?: string; taskId?: number; append?: string; budget?: number; allow?: string[]; id?: string; human?: boolean
+  agentId?: string; taskId?: number; append?: string; budget?: number; allow?: string[]; id?: string; human?: boolean; project?: string
 }
 /** Who a message comes from. Only what the person typed is marked as theirs; `chain` counts the automatic steps that led here. */
 export type From = { human?: boolean; chain?: number; lead?: string }
 /** Set by the team layer: the tools every thread gets for working with tasks, agents and reports. */
-export const extensions: { mcp?: (t: Thread) => Record<string, any>; spent?: (usd: number) => void; listening: (type: string) => boolean } = { listening: () => false }
+export const extensions: { mcp?: (t: Thread) => Record<string, any>; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; listening: (type: string) => boolean } = { listening: () => false }
 
 // ---------------------------------------------------------------- trust
 const under = (p: string, r: string) => p === r || p.startsWith(r + sep)
@@ -90,6 +91,9 @@ export class Thread extends EventEmitter {
   spent = 0
   start = 0 // where the earlier part of the transcript ends
   agentId?: string; taskId?: number; append?: string; budget?: number; allow: string[] = []
+  /** The project it was started in. A session from elsewhere goes by its folder. */
+  home = ''
+  get project() { return this.home || projectOf(this.cwd) }
   private inbox?: Inbox
   private streaming: { message: string; ids: Map<number, string>; done: Set<string> } = { message: '', ids: new Map(), done: new Set() }
   private at = 0; private costSeen = 0; private touched = Date.now()
@@ -100,7 +104,7 @@ export class Thread extends EventEmitter {
   constructor(id: string) {
     super(); this.id = id
     const r = one('select * from threads where id=?', id)
-    if (r) Object.assign(this, { cwd: r.cwd, model: r.model, effort: r.effort, mode: r.mode, agentId: r.agent_id ?? undefined, taskId: r.task_id ?? undefined })
+    if (r) Object.assign(this, { cwd: r.cwd, model: r.model, effort: r.effort, mode: r.mode, agentId: r.agent_id ?? undefined, taskId: r.task_id ?? undefined, home: r.project })
   }
 
   // ---- reading
@@ -181,6 +185,7 @@ export class Thread extends EventEmitter {
     this.stderr = ''; this.costSeen = 0; this.notes = 0; this.outlived = resume ? stillRunning(this.id) : []
     const inbox = (this.inbox = new Inbox())
     const hook = (name: string) => [{ hooks: [async (input: any) => { this.hook(name, input); return {} }] }]
+    const plugins = extensions.plugins?.(this) ?? []
     const options: Options = {
       cwd: this.cwd, ...(resume ? { resume: this.id } : { sessionId: this.id }),
       pathToClaudeCodeExecutable: config.claudePath || undefined,
@@ -190,7 +195,8 @@ export class Thread extends EventEmitter {
       // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
       settingSources: trustOf(this.cwd).trusted ? ['user', 'project', 'local'] : ['user'], includePartialMessages: true, enableFileCheckpointing: true, agentProgressSummaries: true,
       thinking: { type: 'adaptive', display: 'summarized' }, maxBudgetUsd: this.budget || undefined,
-      allowedTools: ['mcp__crew', ...this.allow], disallowedTools: FORBIDDEN,
+      plugins: plugins.map(p => ({ type: 'local' as const, path: p.path })),
+      allowedTools: ['mcp__crew', ...plugins.flatMap(p => [`Read(/${p.path}/**)`, ...p.skills.map(s => `Skill(${s})`)]), ...this.allow], disallowedTools: FORBIDDEN,
       mcpServers: extensions.mcp?.(this),
       canUseTool: (tool, input, o) => this.ask(tool, input, o),
       hooks: Object.fromEntries(['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Notification', 'PreCompact'].map(n => [n, hook(n)])),
@@ -210,7 +216,7 @@ export class Thread extends EventEmitter {
   private hook(name: string, input: any) {
     const type = `hook.${name}`
     if (!extensions.listening(type)) return
-    emit(type, `${name}${input.tool_name ? ` · ${input.tool_name}` : ''}`, { tool: input.tool_name, input: JSON.stringify(input.tool_input ?? '').slice(0, 2000), agent: this.agentId, thread: this.id, cwd: this.cwd }, this.id)
+    emit(type, `${name}${input.tool_name ? ` · ${input.tool_name}` : ''}`, { tool: input.tool_name, input: JSON.stringify(input.tool_input ?? '').slice(0, 2000), agent: this.agentId, thread: this.id, cwd: this.cwd, project: this.project }, this.id)
   }
   private async pump(q: Query) {
     let failure = ''
@@ -305,7 +311,7 @@ export class Thread extends EventEmitter {
     this.interrupted = false; this.retry = ''
     this.set('ready')
     if (!this.agentId && this.chain !== undefined) extensions.spent?.(cost)
-    if (!this.agentId) emit('thread.finished', `${this.title()} finished a turn`, { thread: this.id, ok: result.ok, text: text.slice(0, 1500), ...(this.chain !== undefined ? { depth: this.chain } : {}) }, this.id)
+    if (!this.agentId) emit('thread.finished', `${this.title()} finished a turn`, { thread: this.id, project: this.project, ok: result.ok, text: text.slice(0, 1500), ...(this.chain !== undefined ? { depth: this.chain } : {}) }, this.id)
     this.emit('turn', result)
     void this.q?.getContextUsage().then(c => { this.context = { used: c.totalTokens, max: c.rawMaxTokens || c.maxTokens }; this.emit('state') }).catch(() => {})
     this.next()
@@ -323,7 +329,7 @@ export class Thread extends EventEmitter {
       this.asks.set(id, { id, kind, tool, input, title: o.title, description: o.description, reason: o.decisionReason, canAlways: !!o.suggestions?.length && !o.suppressAlwaysAllowRule, suggestions: o.suggestions, at: Date.now(), thread: this.id, resolve: done })
       o.signal?.addEventListener('abort', () => done({ behavior: 'deny', message: 'Stopped.' }))
       this.set('waiting'); this.announce(); changed('asks')
-      emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : `${this.title()} asks to use ${tool}`, { thread: this.id, ask: id, kind, tool, agent: this.agentId }, this.id)
+      emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
     })
   }
   answer(askId: string, a: { decision: 'allow' | 'always' | 'deny'; message?: string; answers?: Record<string, string>; mode?: Mode }) {
@@ -339,7 +345,7 @@ export class Thread extends EventEmitter {
   title() { return one('select title from threads where id=?', this.id)?.title || listFiles().find(f => f.id === this.id)?.title || 'A session' }
   private save(patch: Record<string, any>) {
     const now = Date.now()
-    if (!one('select id from threads where id=?', this.id)) insert('threads', { id: this.id, cwd: this.cwd, model: this.model, effort: this.effort, mode: this.mode, agent_id: this.agentId, task_id: this.taskId, mine: 1, created_at: now, active_at: now, ...patch })
+    if (!one('select id from threads where id=?', this.id)) insert('threads', { id: this.id, cwd: this.cwd, model: this.model, effort: this.effort, mode: this.mode, agent_id: this.agentId, task_id: this.taskId, project: this.home, mine: 1, created_at: now, active_at: now, ...patch })
     else update('threads', 'id', this.id, { mine: 1, active_at: now, ...patch })
     changed('threads')
   }
@@ -456,9 +462,9 @@ export function thread(id: string): Thread {
 }
 export async function startThread(o: StartOptions): Promise<Thread> {
   const t = new Thread(o.id ?? randomUUID())
-  Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [] })
+  Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '' })
   threads.set(t.id, t)
-  insert('threads', { id: t.id, title: o.title || o.prompt.trim().split('\n')[0].slice(0, 90), cwd: o.cwd, model: t.model, effort: t.effort, mode: t.mode, agent_id: o.agentId, task_id: o.taskId, mine: 1, created_at: Date.now(), active_at: Date.now() })
+  insert('threads', { id: t.id, title: o.title || o.prompt.trim().split('\n')[0].slice(0, 90), cwd: o.cwd, model: t.model, effort: t.effort, mode: t.mode, agent_id: o.agentId, task_id: o.taskId, project: t.home, mine: 1, created_at: Date.now(), active_at: Date.now() })
   try { await t.send(o.prompt, o.images, 'queue', { human: o.human }) } catch (e) { threads.delete(t.id); run('delete from threads where id=?', t.id); throw e }
   return t
 }
@@ -470,7 +476,7 @@ export async function takeOver(id: string) {
   process.kill(e.pid, 'SIGTERM')
   for (let n = 0; externals().has(id); n++) { if (n > 60) throw new Problem(`${appName(e.app)} did not let go of the session. Close it there, or fork it.`, 409); await new Promise(r => setTimeout(r, 100)) }
   external.delete(id); threads.get(id)?.emit('state'); changed('threads')
-  emit('thread.moved', `${thread(id).title()} was moved here from ${appName(e.app)}`, { thread: id }, id)
+  emit('thread.moved', `${thread(id).title()} was moved here from ${appName(e.app)}`, { thread: id, project: thread(id).project }, id)
 }
 export async function rename(id: string, title: string) {
   title = title.trim().slice(0, 160)
@@ -487,23 +493,25 @@ function row(t: Thread) {
 export function mark(id: string, p: { pinned?: boolean; archived?: boolean; unread?: boolean }) {
   const t = thread(id); if (!t.cwd) t.load(); row(t); update('threads', 'id', id, p); changed('threads')
 }
-export function listThreads() {
+/** For a session that may never have been opened here. */
+export const projectOfThread = (id: string, cwd?: string) => one('select project from threads where id=?', id)?.project || projectOf(cwd ?? listFiles().find(f => f.id === id)?.cwd ?? '')
+export function listThreads(project?: string) {
   const rows = new Map(all('select * from threads').map(r => [r.id, r]))
-  const mineOnly = (cwd: string) => !config.onlyRoots || [...config.roots, config.worktrees].some(r => under(cwd, r))
+  const mineOnly = (cwd: string) => !config.onlyRoots || [...config.roots, config.worktrees, config.projects].some(r => under(cwd, r))
   const out = listFiles().filter(f => rows.has(f.id) || mineOnly(f.cwd ?? '')).map(f => {
     const r = rows.get(f.id); rows.delete(f.id)
     const t = threads.get(f.id), ext = externalOf(f.id)
     return {
-      id: f.id, title: r?.title || ext?.name || f.title || 'Untitled session', cwd: f.cwd || r?.cwd || '', branch: f.branch, model: t?.model || r?.model || f.model, size: f.size, last: f.last,
+      id: f.id, project: r?.project || projectOf(f.cwd || r?.cwd || ''), title: r?.title || ext?.name || f.title || 'Untitled session', cwd: f.cwd || r?.cwd || '', branch: f.branch, model: t?.model || r?.model || f.model, size: f.size, last: f.last,
       active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, parentId: r?.parent_id ?? null, split: r?.branch ?? '', born: r?.created_at ?? 0, merged: !!r?.merged_at, cost: r?.cost ?? 0,
       state: t?.q ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.q ? { status: ext.status, app: appName(ext.app) } : null,
     }
   })
   for (const r of rows.values()) {
     const t = threads.get(r.id)
-    if (t?.q) out.push({ id: r.id, title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
+    if (t?.q) out.push({ id: r.id, project: r.project || projectOf(r.cwd), title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
   }
-  return out.sort((a, b) => b.active - a.active)
+  return out.filter(t => !project || t.project === project).sort((a, b) => b.active - a.active)
 }
 export const models = () => setting<any[]>('models', [])
 export const commands = (cwd: string) => setting<any[]>(`commands:${cwd}`, [])
@@ -516,7 +524,7 @@ export function watchSessions() {
       const before = external.get(id)
       if (before?.status !== e.status) {
         threads.get(id)?.emit('state'); changed('threads')
-        if (before?.status === 'busy' && e.status === 'idle') emit('session.idle', `${e.name || 'A session'} finished in ${appName(e.app)}`, { thread: id, name: e.name, app: e.app }, id)
+        if (before?.status === 'busy' && e.status === 'idle') emit('session.idle', `${e.name || 'A session'} finished in ${appName(e.app)}`, { thread: id, project: projectOfThread(id), name: e.name, app: e.app }, id)
       }
     }
     for (const id of external.keys()) if (!now.has(id)) { threads.get(id)?.emit('state'); changed('threads') }

@@ -8,12 +8,12 @@ const median = (v: number[]) => { if (!v.length) return null; const s = [...v].s
 export const WEIGHTS = { accepted: 40, reliable: 25, quality: 25, budget: 10 }
 const MIN_RUNS = 3
 
-export function performance(days = 30) {
+export function performance(project: string, days = 30) {
   const since = Date.now() - days * DAY
   const runs = all(`select r.*, t.kind, t.trigger_id from runs r join tasks t on t.id=r.task_id where r.started_at>=? order by r.id`, since)
   const day = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime() }
   const today = day(Date.now()), daysList = Array.from({ length: days }, (_, i) => day(today - (days - 1 - i) * DAY + DAY / 2))
-  const people = agents().map(a => {
+  const people = agents(project).map(a => {
     const mine = runs.filter(r => r.agent_id === a.id), ended = mine.filter(r => r.ended_at && r.outcome !== 'stopped'), work = ended.filter(r => r.kind === 'task')
     const judged = work.filter(r => r.verdict), rated = work.map(r => r.rating != null ? r.rating * 20 : r.score).filter((v): v is number => v != null)
     const accepted = judged.length ? judged.filter(r => r.verdict === 'accepted').length / judged.length : null
@@ -43,11 +43,11 @@ function metricsOf(agent: string, since: number) {
   return [...by.values()]
 }
 /** One day as lanes: who ran when, and what is due. */
-export function timeline(from: number, to: number) {
+export function timeline(project: string, from: number, to: number) {
   return {
     from, to,
-    runs: all('select r.id, r.task_id, r.agent_id, r.thread_id, r.status, r.outcome, r.verdict, r.started_at, r.ended_at, r.cost, t.title, t.kind from runs r join tasks t on t.id=r.task_id where r.started_at<? and coalesce(r.ended_at, ?)>? order by r.id', to, Date.now(), from),
-    due: all('select id, name, agent_id, kind, next_at from triggers where enabled=1 and next_at is not null and next_at<? and next_at>=?', to, Date.now() - 60_000),
+    runs: all('select r.id, r.task_id, r.agent_id, r.thread_id, r.status, r.outcome, r.verdict, r.started_at, r.ended_at, r.cost, t.title, t.kind from runs r join tasks t on t.id=r.task_id where t.project=? and r.started_at<? and coalesce(r.ended_at, ?)>? order by r.id', project, to, Date.now(), from),
+    due: all('select id, name, agent_id, kind, next_at from triggers where project=? and enabled=1 and next_at is not null and next_at<? and next_at>=?', project, to, Date.now() - 60_000),
   }
 }
 export function spend() {

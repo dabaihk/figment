@@ -38,6 +38,10 @@ export const config = {
   dataDir,
   /** Beside the data folder, not in it: agents may work here, and may not touch the data. */
   worktrees: resolve(env.FIGMENT_WORKTREES ?? join(dirname(dataDir), `${basename(dataDir)}-worktrees`)),
+  /** Where new projects are kept: a folder each. Beside the data folder for the same reason. */
+  projects: resolve(env.FIGMENT_PROJECTS || join(dirname(dataDir), `${basename(dataDir)}-projects`)),
+  /** Skills and plugins from elsewhere. Agents read them, so not in the data folder; only this service writes them. */
+  plugins: resolve(env.FIGMENT_PLUGINS || join(dirname(dataDir), `${basename(dataDir)}-plugins`)),
   /** Pictures of the crew that the captain added or replaced: a folder per person, a picture per mood. */
   avatars: resolve(env.FIGMENT_AVATARS ?? join(dirname(dataDir), `${basename(dataDir)}-avatars`)),
   appDir: resolve(import.meta.dirname, '..'),

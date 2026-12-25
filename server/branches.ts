@@ -24,11 +24,11 @@ async function split(parent: Thread, kind: 'fork' | 'side', title: string, upTo?
   if (upTo && !cut) throw new Problem('A branch can start only at a message.')
   const { sessionId } = await copy(parent, cut, title), at = Date.now()
   insert('threads', {
-    id: sessionId, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, mine: 1, created_at: at, active_at: at,
+    id: sessionId, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
     parent_id: parent.id, branch: kind, parent_at: upTo ?? parent.items.list.filter(i => !i.live && !i.parent).at(-1)?.id ?? null,
   })
   // The same setup as the main conversation, so what is already cached of it is used again.
-  Object.assign(thread(sessionId), { append: parent.append, allow: [...parent.allow], budget: parent.budget, chain: parent.chain })
+  Object.assign(thread(sessionId), { append: parent.append, allow: [...parent.allow], budget: parent.budget, chain: parent.chain, home: parent.home })
   parent.emit('state'); changed('threads')
   return sessionId
 }

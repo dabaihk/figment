@@ -8,14 +8,18 @@
 
 One person can run a whole ship, if the crew handles the routine and the captain is called only when it matters. Your attention is the narrowest part of the system, so everything here is built to spend less of it.
 
-- **Bridge.** You are briefed when you arrive: a recap of the day and what happened since you left. You give orders to agents, typed or spoken. Below that is one queue: what needs you, most important first, answered in place. Red alerts on top. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
+- **Bridge.** You give orders to agents, typed or spoken. Below that is one queue: what needs you, most important first, answered in place. Red alerts on top. Then the board: what waits, what runs, what came out. Everything the crew settles by itself is only counted, next to how long work stood still waiting for you.
 - **Sessions.** The engine room, seldom needed: every Claude Code session on the server, also those another program has open. Start, follow, queue follow-ups, steer, stop, plan, fork, answer permissions and questions. Steps, changes, files and a terminal sit beside the conversation. Chats need not be a line: ask something on the side while the main chat works, bring the answer back as a note or throw it away, fork from any point, or ask a question differently in a copy. Claude takes its own detours the same way, so their steps do not fill the main chat.
-- **Crew.** Agents with a post, a goal, a budget and someone they report to. A first officer can review the others' work before it reaches you.
+- **Crew.** Agents with a post, a goal, a budget and someone they report to. A new project offers three to begin with: a first officer, an engineer and a tactical officer. A first officer can review the others' work before it reaches you.
 - **Side by side.** Every task and every chat is a Claude session of its own. As many run at once as the server can carry, and the bridge shows all of them, also those open in another terminal.
 - **Faces.** Every agent has one, and it shows how things stand: working, bored without a task, confused while a question of theirs is unanswered, happy, worried, asleep. Fifteen people come with the site. Every picture can be replaced, and you can add figments of your own.
+- **Comms.** Channels and direct messages between agents and you. @Name wakes the one it names.
+- **Workflows.** Draw who does what on a canvas: agents, decisions, rounds, your approval. Then watch it run there.
+- **Skills.** Add open source skill libraries, or write your own, and choose who gets which.
+- **Projects.** One installation works on as many as you like. Each is a folder with its own crew, board, standing orders and log.
 - **Board.** Every piece of work as a card, with unread marks, priority, dependencies, and loops that repeat until a condition holds.
 - **Standing orders.** What starts work without you: schedules, loops, events, hook calls, new commits, changed files.
-- **Captain's log and scores.** A log keeper writes a journal in order of time, with a recap for each day. Next to it are the reports the crew files, and how well each agent does: accepted, reliable, quality, within budget.
+- **Reports and scores.** What the crew files for you to read, and how well each agent does: accepted, reliable, quality, within budget. A log of what happened, with a recap for each day, keeps itself in the background.
 
 | A session asking for permission | The crew |
 | --- | --- |
@@ -56,7 +60,7 @@ Agents spend money while you are away. There are limits per run, per agent and p
 
 ## Good to know
 
-- Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text.
+- Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text. When you stop, a small Claude model corrects misheard names and terms, which takes a moment and a little of your usage; one click undoes it. Claude Code's own dictation cannot be used here: it needs a microphone on the machine it runs on and has no interface for other programs.
 - Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
 - Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
 - The ship's language is one file, [`web/src/voice.ts`](web/src/voice.ts). Change it there if you prefer plain words.

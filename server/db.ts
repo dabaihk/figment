@@ -64,13 +64,49 @@ create table if not exists snoozes(key text primary key, until integer not null)
 create table if not exists journal(
   id integer primary key autoincrement, at integer not null, day text not null, text text not null, agent_id text, created_at integer not null);
 create index if not exists journal_day on journal(day, at);
-create table if not exists recaps(day text primary key, body text not null, agent_id text, updated_at integer not null);
+create table if not exists recaps(project text not null default 'main', day text not null, body text not null, agent_id text, updated_at integer not null, primary key(project, day));
+create table if not exists projects(id text primary key, name text not null, folder text not null, archived integer not null default 0, created_at integer not null);
+create table if not exists channels(
+  id integer primary key autoincrement, project text not null, kind text not null default 'channel', name text not null, topic text not null default '',
+  members text not null default '[]', seen_id integer not null default 0, archived integer not null default 0, created_by text not null default 'you', created_at integer not null);
+create table if not exists messages(
+  id integer primary key autoincrement, project text not null, channel_id integer not null, author_id text, author text not null, body text not null,
+  reply_to integer, task_id integer, flow_id integer, depth integer not null default 0, created_at integer not null);
+create index if not exists messages_channel on messages(channel_id, id);
+create table if not exists deliveries(message_id integer not null, reader text not null, capped integer not null default 0, read_at integer, primary key(message_id, reader));
+create index if not exists deliveries_open on deliveries(reader, read_at);
+create table if not exists workflows(
+  id text primary key, project text not null, name text not null, about text not null default '', graph text not null, crew_may_start integer not null default 0,
+  max_rounds integer not null default 3, budget real not null default 0, created_at integer not null, updated_at integer not null);
+create table if not exists flows(
+  id integer primary key autoincrement, workflow_id text not null, project text not null, name text not null, graph text not null, input text not null default '{}', edges text not null default '{}',
+  status text not null default 'running', started_by text not null default 'you', depth integer not null default 0, max_rounds integer not null, budget real not null default 0,
+  result text not null default '', error text not null default '', unread integer not null default 0, created_at integer not null, ended_at integer);
+create table if not exists steps(
+  id integer primary key autoincrement, flow_id integer not null, node text not null, status text not null default 'running', stale integer not null default 0, input text not null default '',
+  port text, output text not null default '', task_id integer, child_id integer, due_at integer, started_at integer not null, ended_at integer);
+create index if not exists steps_flow on steps(flow_id, node);
+create table if not exists plugins(
+  id text primary key, name text not null, kind text not null, source text not null default '', ref text not null default '', revision text not null default '', folder text not null,
+  about text not null default '', license text not null default '', trusted integer not null default 0, contents text not null default '{}', created_at integer not null, updated_at integer not null);
+create table if not exists grants(project text not null, plugin text not null, skill text not null, agent_id text not null default '', primary key(project, plugin, skill, agent_id));
 create table if not exists settings(key text primary key, value text not null);
 `)
 
 // Columns that came later, for databases made before them.
-for (const [table, column, type] of [['agents', 'duty', "text not null default ''"], ['agents', 'face', "text not null default ''"], ['threads', 'parent_id', 'text'], ['threads', 'parent_at', 'text'], ['threads', 'branch', "text not null default ''"], ['threads', 'merged_at', 'integer']])
+for (const [table, column, type] of [['agents', 'duty', "text not null default ''"], ['agents', 'face', "text not null default ''"], ['threads', 'parent_id', 'text'], ['threads', 'parent_at', 'text'], ['threads', 'branch', "text not null default ''"], ['threads', 'merged_at', 'integer'],
+  ['tasks', 'step_id', 'integer'], ['tasks', 'choices', "text not null default '[]'"], ['tasks', 'review', "text not null default ''"], ['tasks', 'cap', 'text'], ['runs', 'choice', 'text']])
   if (!db.prepare('select 1 from pragma_table_info(?) where name=?').get(table, column)) db.exec(`alter table ${table} add column ${column} ${type}`)
+
+// What was there before projects belongs to the first one. A session without a project goes by its folder.
+for (const table of ['agents', 'tasks', 'reports', 'triggers', 'events', 'waits', 'journal', 'threads'])
+  if (!db.prepare('select 1 from pragma_table_info(?) where name=?').get(table, 'project')) {
+    db.exec(`alter table ${table} add column project text not null default '${table === 'threads' ? '' : 'main'}'`)
+    if (table === 'threads') db.exec(`update threads set project='main' where agent_id is not null`)
+  }
+if (!db.prepare('select 1 from pragma_table_info(?) where name=?').get('recaps', 'project')) db.exec(`begin; alter table recaps rename to recaps_before;
+  create table recaps(project text not null default 'main', day text not null, body text not null, agent_id text, updated_at integer not null, primary key(project, day));
+  insert into recaps(day, body, agent_id, updated_at) select day, body, agent_id, updated_at from recaps_before; drop table recaps_before; commit`)
 
 type Row = Record<string, any>
 const cache = new Map<string, ReturnType<typeof db.prepare>>()

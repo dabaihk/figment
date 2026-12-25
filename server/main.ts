@@ -18,8 +18,16 @@ import * as term from './term.ts'
 import * as stats from './stats.ts'
 import * as attention from './attention.ts'
 import * as journal from './journal.ts'
+import { buildIn, buildInAll } from './builtin.ts'
 import * as branches from './branches.ts'
+import * as dictation from './dictation.ts'
 import * as faces from './faces.ts'
+import * as projects from './projects.ts'
+import * as messages from './messages.ts'
+import * as flows from './workflows.ts'
+import * as plugins from './plugins.ts'
+import { nodeTypes } from './nodes.ts'
+import { TEMPLATES } from './templates.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
 
 const { Problem } = T
@@ -41,24 +49,31 @@ function readAccount(force = false): Promise<any> {
 }
 
 // ---------------------------------------------------------------- routes
-type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who }
+type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who; /** The one the page is on. */ readonly project: string }
 type Handler = (c: Ctx) => unknown
 const routes: { method: string; match: RegExp; run: Handler }[] = []
 const on = (method: string, path: string, h: Handler) => routes.push({ method, match: new RegExp(`^${path.replace(/:n/g, '(\\d+)').replace(/:id/g, '([\\w-]+)')}$`), run: h })
 const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Missing ${what}.`); return v }
 
 on('GET', '/api/state', async c => ({
-  who: c.who, account: await readAccount(), limits: setting('limits', {}), paused: setting('paused', false), mission: setting('mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
-  models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: config.defaultCwd, asks: T.pendingAsks(), live: team.liveRuns(), spend: stats.spend(),
+  who: c.who, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
+  models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
   slots: { used: T.liveThreads().length, ...T.capacity(), working: team.liveRuns().length, low: T.lowMemory(), chosen: { max: setting('max_live', 0), crew: setting('max_crew', 0) } }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - T.freeMemory() / totalmem() },
-  folders: [...new Set(T.listThreads().map(t => t.cwd).filter(Boolean))].slice(0, 30),
+  folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
 on('POST', '/api/account/check', () => readAccount(true).then(v => { changed('account'); return v }))
 on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${claude} auth login --console`))
-on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(!!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { setSetting('mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
+on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
-on('GET', '/api/threads', () => T.listThreads())
-on('POST', '/api/threads', async c => { const t = await T.startThread({ ...pickStart(c.body), human: true, cwd: files.allowed(c.body.cwd || config.defaultCwd) }); return { id: t.id } })
+on('PUT', '/api/captain', c => faces.saveCaptain(c.body))
+
+on('GET', '/api/projects', () => projects.projects().map(p => ({ ...p, home: p.id === projects.HOME, agents: team.agents(p.id).length, decide: attention.queue(p.id).items.filter(i => i.level === 'decide').length })))
+on('POST', '/api/projects', async c => { const p = await projects.createProject(c.body); buildIn(p.id); return p })
+on('PUT', '/api/projects/:id', c => projects.saveProject(c.p[0], c.body))
+on('DELETE', '/api/projects/:id', c => projects.closeProject(c.p[0]))
+
+on('GET', '/api/threads', c => T.listThreads(c.project))
+on('POST', '/api/threads', async c => { const t = await T.startThread({ ...pickStart(c.body), human: true, project: c.project, cwd: files.allowed(c.body.cwd || projects.projectById(c.project).folder) }); return { id: t.id } })
 const pickStart = (b: any) => ({ prompt: String(b.prompt ?? ''), images: b.images ?? [], model: b.model, effort: b.effort, mode: T.MODES.includes(b.mode) ? b.mode : 'default', title: b.title })
 on('GET', '/api/threads/:id/earlier', c => {
   const file = fileOf(c.p[0]); if (!file) return { items: [], start: 0 }
@@ -80,21 +95,22 @@ on('POST', '/api/threads/:id/rename', c => T.rename(c.p[0], String(c.body.title 
 on('POST', '/api/threads/:id/mark', c => T.mark(c.p[0], Object.fromEntries(['pinned', 'archived', 'unread'].filter(k => typeof c.body[k] === 'boolean').map(k => [k, c.body[k]]))))
 on('POST', '/api/threads/:id/rewind', async c => { const t = T.thread(c.p[0]); if (!t.q) throw new Problem('Files can be rewound only while the session is running here.'); return t.q.rewindFiles(c.body.message, { dryRun: !!c.body.dry }) })
 on('POST', '/api/threads/:id/background/:id/stop', c => T.thread(c.p[0]).q?.stopTask(c.p[1]))
+on('POST', '/api/dictation', c => dictation.correct(c.project, String(c.body.text ?? ''), files.allowed(c.body.cwd || projects.projectById(c.project).folder)))
 on('GET', '/api/commands', c => T.commands(c.q.get('cwd') ?? ''))
 on('PUT', '/api/queue/:n', c => { run('update queue set text=? where id=?', String(c.body.text ?? ''), Number(c.p[0])); poke(c.body.thread) })
 on('DELETE', '/api/queue/:n', c => { const r = one('select thread_id from queue where id=?', Number(c.p[0])); run('delete from queue where id=?', Number(c.p[0])); if (r) poke(r.thread_id) })
 const poke = (id: string) => { try { T.thread(id).emit('state') } catch { /* gone */ } }
 
-on('GET', '/api/attention', () => attention.queue())
-on('POST', '/api/attend', () => journal.attend())
-on('GET', '/api/briefing', () => journal.briefing())
-on('GET', '/api/journal', c => journal.pages(c.q.get('before') ?? undefined))
-on('POST', '/api/journal/write', () => { const why = journal.keepLog('you'); if (why) throw new Problem(why, 409) })
+on('GET', '/api/attention', c => attention.queue(c.project))
+on('POST', '/api/attend', c => journal.attend(c.project))
+on('GET', '/api/briefing', c => journal.briefing(c.project))
+on('GET', '/api/journal', c => journal.pages(c.project, c.q.get('before') ?? undefined))
+on('POST', '/api/journal/write', c => { const why = journal.keepLog(c.project, 'you'); if (why) throw new Problem(why, 409) })
 on('POST', '/api/attention/read', c => attention.markRead((c.body.keys ?? []).map(String), !!c.body.unread))
 on('POST', '/api/attention/snooze', c => attention.snooze(String(c.body.key), Number(c.body.minutes) || 60))
-on('POST', '/api/attention/caught-up', () => attention.caughtUp())
-on('GET', '/api/agents', () => team.agents())
-on('POST', '/api/agents', c => team.saveAgent(undefined, c.body))
+on('POST', '/api/attention/caught-up', c => attention.caughtUp(c.project))
+on('GET', '/api/agents', c => c.q.get('all') ? team.everyone(c.project) : team.agents(c.project))
+on('POST', '/api/agents', c => team.saveAgent(undefined, c.body, c.project))
 on('PUT', '/api/agents/:id', c => team.saveAgent(c.p[0], c.body))
 on('POST', '/api/agents/:id/checkin', c => team.createCheckin(c.p[0], c.body.note ?? ''))
 on('GET', '/api/moods', () => faces.moods())
@@ -102,29 +118,60 @@ on('GET', '/api/avatars', () => faces.faces())
 on('POST', '/api/avatars', c => faces.saveFace(undefined, c.body))
 on('PUT', '/api/avatars/:id', c => faces.saveFace(c.p[0], c.body))
 on('DELETE', '/api/avatars/:id', c => faces.dropFace(c.p[0]))
-on('GET', '/api/tasks', () => team.tasks(`t.status not in ('done','canceled') or t.updated_at > ?`, Date.now() - 14 * 86_400_000))
-on('POST', '/api/tasks', c => team.createTask(c.body))
+on('GET', '/api/tasks', c => team.tasks(`t.project=? and (t.status not in ('done','canceled') or t.updated_at > ?)`, c.project, Date.now() - 14 * 86_400_000))
+on('POST', '/api/tasks', c => team.createTask(c.body, 'you', { project: c.project }))
 on('GET', '/api/tasks/:n', c => team.taskPage(Number(c.p[0])))
 on('PUT', '/api/tasks/:n', c => team.updateTask(Number(c.p[0]), c.body))
 on('DELETE', '/api/tasks/:n', c => team.deleteTask(Number(c.p[0])))
 on('POST', '/api/tasks/:n/comment', c => { team.comment(Number(c.p[0]), 'you', String(c.body.body ?? '')) })
 on('POST', '/api/tasks/:n/review', c => team.review(Number(c.p[0]), c.body.verdict === 'accept' ? 'accept' : 'reject', c.body.note ?? ''))
-on('GET', '/api/runs', c => all(`select r.*, t.title, t.kind from runs r join tasks t on t.id=r.task_id where (? is null or r.agent_id=?) order by r.id desc limit 100`, c.q.get('agent'), c.q.get('agent')))
+on('GET', '/api/runs', c => all(`select r.*, t.title, t.kind from runs r join tasks t on t.id=r.task_id where t.project=? and (? is null or r.agent_id=?) order by r.id desc limit 100`, c.project, c.q.get('agent'), c.q.get('agent')))
 on('POST', '/api/runs/:n/rate', c => team.rate(Number(c.p[0]), Number(c.body.rating)))
-on('GET', '/api/reports', () => all('select id, run_id, task_id, agent_id, title, kind, metrics, created_at, read_at, substr(body,1,280) excerpt from reports order by id desc limit 300').map(r => ({ ...r, metrics: JSON.parse(r.metrics) })))
+on('GET', '/api/reports', c => all('select id, run_id, task_id, agent_id, title, kind, metrics, created_at, read_at, substr(body,1,280) excerpt from reports where project=? order by id desc limit 300', c.project).map(r => ({ ...r, metrics: JSON.parse(r.metrics) })))
 on('GET', '/api/reports/:n', c => { const r = one('select * from reports where id=?', Number(c.p[0])); if (!r) throw new Problem('That report does not exist.', 404); return { ...r, metrics: JSON.parse(r.metrics) } })
 on('DELETE', '/api/reports/:n', c => { run('delete from reports where id=?', Number(c.p[0])); changed('reports') })
-on('GET', '/api/triggers', () => trig.triggers())
-on('POST', '/api/triggers', c => trig.saveTrigger(undefined, c.body))
-on('PUT', '/api/triggers/:id', c => trig.saveTrigger(c.p[0], c.body))
+on('GET', '/api/triggers', c => trig.triggers(c.project))
+on('POST', '/api/triggers', c => trig.saveTrigger(undefined, c.body, c.project))
+on('PUT', '/api/triggers/:id', c => trig.saveTrigger(c.p[0], c.body, c.project))
 on('DELETE', '/api/triggers/:id', c => trig.deleteTrigger(c.p[0]))
 on('POST', '/api/triggers/:id/fire', c => { trig.fire(c.p[0], { title: 'Run by hand' }, true); return trig.triggerById(c.p[0]) })
-on('GET', '/api/events', c => all(`select * from events where type not like 'hook.%' and id < ? order by id desc limit ?`, Number(c.q.get('before') ?? Number.MAX_SAFE_INTEGER), Math.min(200, Number(c.q.get('limit') ?? 60))).map(e => ({ ...e, payload: JSON.parse(e.payload) })))
-on('GET', '/api/performance', c => stats.performance(Math.min(90, Math.max(7, Number(c.q.get('days') ?? 30)))))
-on('GET', '/api/timeline', c => stats.timeline(Number(c.q.get('from')), Number(c.q.get('to'))))
+on('GET', '/api/events', c => all(`select * from events where project=? and type not like 'hook.%' and id < ? order by id desc limit ?`, c.project, Number(c.q.get('before') ?? Number.MAX_SAFE_INTEGER), Math.min(200, Number(c.q.get('limit') ?? 60))).map(e => ({ ...e, payload: JSON.parse(e.payload) })))
+on('GET', '/api/performance', c => stats.performance(c.project, Math.min(90, Math.max(7, Number(c.q.get('days') ?? 30)))))
+on('GET', '/api/timeline', c => stats.timeline(c.project, Number(c.q.get('from')), Number(c.q.get('to'))))
+
+on('GET', '/api/channels', c => messages.channels(c.project))
+on('POST', '/api/channels', c => c.body.agent ? messages.direct(c.project, 'you', String(c.body.agent)) : messages.saveChannel(undefined, c.body, c.project))
+on('PUT', '/api/channels/:n', c => messages.saveChannel(Number(c.p[0]), c.body, c.project))
+on('GET', '/api/channels/:n/messages', c => messages.messages(Number(c.p[0]), Number(c.q.get('before')) || undefined))
+on('POST', '/api/channels/:n/messages', c => messages.say(Number(c.p[0]), String(c.body.body ?? ''), c.body.reply_to))
+on('POST', '/api/channels/:n/seen', c => messages.seen(Number(c.p[0])))
+
+on('GET', '/api/workflows', c => flows.workflows(c.project))
+on('POST', '/api/workflows', c => flows.saveWorkflow(undefined, c.body, c.project))
+on('GET', '/api/workflows/:id', c => flows.workflowById(c.p[0]))
+on('PUT', '/api/workflows/:id', c => flows.saveWorkflow(c.p[0], c.body, c.project))
+on('DELETE', '/api/workflows/:id', c => flows.deleteWorkflow(c.p[0]))
+on('POST', '/api/workflows/:id/start', c => ({ id: flows.startFlow(c.p[0], c.body) }))
+on('GET', '/api/node-types', () => nodeTypes())
+on('GET', '/api/templates', () => [...TEMPLATES, ...plugins.templates()])
+on('GET', '/api/flows', c => flows.flows(c.project, c.q.get('workflow')))
+on('GET', '/api/flows/:n', c => flows.flowPage(Number(c.p[0])))
+on('POST', '/api/flows/:n/stop', c => flows.stopFlow(Number(c.p[0])))
+on('POST', '/api/flows/:n/resume', c => flows.resumeFlow(Number(c.p[0])))
+on('POST', '/api/steps/:n/answer', c => flows.answerStep(Number(c.p[0]), c.body.yes === true, String(c.body.note ?? '')))
+
+on('GET', '/api/plugins', c => ({ plugins: plugins.plugins(c.project), libraries: plugins.LIBRARIES }))
+on('POST', '/api/plugins', c => plugins.addPlugin(c.body))
+on('POST', '/api/plugins/:id/update', c => plugins.updatePlugin(c.p[0]))
+on('PUT', '/api/plugins/:id', c => plugins.trustPlugin(c.p[0], c.body.trusted === true))
+on('DELETE', '/api/plugins/:id', c => plugins.dropPlugin(c.p[0]))
+on('GET', '/api/plugins/:id/skills/:id', c => plugins.skillText(c.p[0], c.p[1]))
+on('PUT', '/api/plugins/:id/skills/:id', c => plugins.give(c.p[0], c.p[1], (c.body.to ?? []).map(String), c.project))
+on('POST', '/api/skills', c => plugins.writeSkill(c.body))
+on('DELETE', '/api/skills/:id', c => plugins.dropSkill(c.p[0]))
 
 on('GET', '/api/trust', c => T.trustOf(files.allowed(need(c.q.get('cwd'), 'folder'))))
-on('GET', '/api/files', c => files.list(c.q.get('path') || config.defaultCwd))
+on('GET', '/api/files', c => files.list(c.q.get('path') || projects.projectById(c.project).folder))
 on('GET', '/api/file', c => files.read(need(c.q.get('path'), 'path')))
 on('PUT', '/api/file', c => files.write(need(c.body.path, 'path'), String(c.body.text ?? ''), c.body.mtime))
 on('GET', '/api/find', c => files.find(need(c.q.get('cwd'), 'folder'), c.q.get('q') ?? ''))
@@ -134,7 +181,7 @@ on('GET', '/api/diff', async c => ({ text: await files.diff(need(c.q.get('cwd'),
 on('GET', '/api/worktrees', c => files.branches(need(c.q.get('cwd'), 'folder')))
 on('POST', '/api/worktrees', c => files.addWorktree(c.body.cwd, String(c.body.name ?? '')))
 on('GET', '/api/terms', () => term.list())
-on('POST', '/api/terms', c => term.open(c.body.cwd ? files.allowed(c.body.cwd) : config.defaultCwd, c.body.title))
+on('POST', '/api/terms', c => term.open(c.body.cwd ? files.allowed(c.body.cwd) : projects.projectById(c.project).folder, c.body.title))
 on('DELETE', '/api/terms/:id', c => term.close(c.p[0]))
 
 // ---------------------------------------------------------------- http
@@ -155,6 +202,8 @@ async function readBody(req: IncomingMessage, max = 25_000_000) {
   if (!text) return {}
   try { return JSON.parse(text) } catch { throw new Problem('The request is not valid JSON.') }
 }
+/** Pages say which project they are on; a plain link says it in the address. One that is gone is an error, never another project. */
+const projectFor = (req: IncomingMessage, q: URLSearchParams) => projects.projectById(String(req.headers['x-figment-project'] || q.get('project') || projects.HOME)).id
 const server = createServer(async (req, res) => {
   try {
     const url = new URL(req.url ?? '/', 'http://x'), path = url.pathname
@@ -171,18 +220,18 @@ const server = createServer(async (req, res) => {
     if (!who) return send(res, 403, { error: 'A client certificate on the access list is needed.' })
     if (path.startsWith('/api/') && auth.crossSite(req)) return send(res, 403, { error: 'This request did not come from the site itself.' })
     if (path === '/api/raw') { const f = files.raw(need(url.searchParams.get('path'), 'path')); res.writeHead(200, { ...HEADERS, 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` }); return res.end(f.body) }
-    if (path === '/api/journal.md') { res.writeHead(200, { ...HEADERS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="captains-log.md"' }); return res.end(journal.markdown()) }
+    if (path === '/api/journal.md') { res.writeHead(200, { ...HEADERS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="captains-log.md"' }); return res.end(journal.markdown(projectFor(req, url.searchParams))) }
     if (path.startsWith('/api/')) {
       if (req.method !== 'GET' && (!auth.ownPage(req) || req.headers['x-figment'] !== '1')) return send(res, 403, { error: 'This request did not come from the site itself.' })
       for (const r of routes) {
         const m = r.method === req.method && r.match.exec(path)
-        if (m) return send(res, 200, await r.run({ q: url.searchParams, body: req.method === 'GET' ? {} : await readBody(req), p: m.slice(1), who }))
+        if (m) return send(res, 200, await r.run({ q: url.searchParams, body: req.method === 'GET' ? {} : await readBody(req), p: m.slice(1), who, get project() { return projectFor(req, url.searchParams) } }))
       }
       return send(res, 404, { error: 'No such address.' })
     }
     const face = /^\/avatars\/([a-z0-9-]+)\/([a-z]+)$/.exec(path)
-    if (face) {
-      const f = faces.picture(face[1], face[2]); if (!f) return send(res, 404, { error: 'No such picture.' })
+    if (face || path === '/avatars/you') {
+      const f = face ? faces.picture(face[1], face[2]) : faces.captainPicture(); if (!f) return send(res, 404, { error: 'No such picture.' })
       // An SVG opened by itself is a page of its own: it may run nothing and load nothing.
       res.writeHead(200, { ...HEADERS, 'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox", 'content-type': f.type, 'cache-control': url.searchParams.has('v') ? 'private, max-age=31536000, immutable' : 'no-cache' }); return res.end(f.body)
     }
@@ -242,7 +291,7 @@ function connect(ws: WebSocket) {
 }
 
 await clearUp()
-faces.castCrew(); attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
+faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); plugins.startPlugins(); team.startTeam(); flows.startWorkflows(); trig.startTriggers()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)

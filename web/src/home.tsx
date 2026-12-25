@@ -1,22 +1,25 @@
 // The home page is one queue: what needs the person, in the order it matters, answered in place.
-// Below it, pictures of what the team does without them.
+// Below it the board and the crew, then pictures of what the team does without them.
 import { useEffect, useRef, useState } from 'react'
 import * as L from 'lucide-react'
 import { ago, api, attempt, clock, go, plural, span, until, usd, useApi } from './store.ts'
-import { agentIcon, Avatar, Button, Empty, Link, Loading, Menu, PRIORITY, Stars, StatusChip, Tiles, useAgents, useAppState, type Agent, type Icon } from './ui.tsx'
+import { Welcome } from './captain.tsx'
+import { agentIcon, Avatar, Button, Empty, Link, Loading, Menu, PRIORITY, Stars, StatusChip, Tiles, useAgents, useAppState, useEveryone, type Agent, type Icon } from './ui.tsx'
 import { AskCard } from './asks.tsx'
 import { Md } from './content.tsx'
 import { say } from './voice.ts'
 import { SignIn } from './threads.tsx'
-import { Briefing, CrewStatus, OrderBox } from './bridge.tsx'
+import { CrewStatus, Greeting, LogLine, OrderBox } from './bridge.tsx'
+import { BoardGlance } from './board.tsx'
+import { Starter } from './starter.tsx'
 
-type QItem = { key: string; level: 'decide' | 'read'; kind: string; priority: number; title: string; line: string; since: number; agent: string | null; agent_name: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; link: string }
+type QItem = { key: string; level: 'decide' | 'read'; kind: string; priority: number; title: string; line: string; since: number; agent: string | null; agent_name: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; link: string; step?: number; body?: string }
 type Digest = { from: number; runs: number; alone: number; waits: number; waited: number; median: number; leadAccepted: number; sentBack: number; handoffs: number; checkins: number; failed: number; cost: number; quiet: { run: number; task: number; title: string; agent: string; summary: string; outcome: string; verdict: string | null; at: number }[] }
 export const useAttention = () => useApi<{ items: QItem[]; snoozed: number; digest: Digest }>('/api/attention', ['attention', 'agents'])
-const KIND: Record<string, [Icon, string]> = { permission: [L.Hand, 'Permission'], question: [L.MessageCircleQuestion, 'Question'], plan: [L.Map, 'Plan'], review: [L.Eye, 'Review'], blocked: [L.OctagonAlert, 'Blocked'], done: [L.CircleCheck, 'Finished'], report: [L.FileText, 'Report'] }
+const KIND: Record<string, [Icon, string]> = { permission: [L.Hand, 'Permission'], question: [L.MessageCircleQuestion, 'Question'], plan: [L.Map, 'Plan'], review: [L.Eye, 'Review'], blocked: [L.OctagonAlert, 'Blocked'], done: [L.CircleCheck, 'Finished'], report: [L.FileText, 'Report'], approval: [L.Stamp, 'Approval'], flow: [L.Workflow, 'Workflow'], message: [L.Radio, 'Message'] }
 
 export function Home() {
-  const q = useAttention(), s = useAppState(), agents = useAgents(), [at, setAt] = useState<string>(), items = q.data?.items ?? [], i = Math.max(0, items.findIndex(x => x.key === at)), cur = items[i], [open, setOpen] = useState(false)
+  const q = useAttention(), s = useAppState(), agents = useAgents(), everyone = useEveryone(), [at, setAt] = useState<string>(), items = q.data?.items ?? [], i = Math.max(0, items.findIndex(x => x.key === at)), cur = items[i], [open, setOpen] = useState(false)
   const read = (keys: string[]) => attempt(() => api('POST', '/api/attention/read', { keys }))
   const next = () => setAt((items[i + 1] ?? items[i - 1])?.key)
   useEffect(() => {
@@ -31,37 +34,41 @@ export function Home() {
     addEventListener('keydown', key); return () => removeEventListener('keydown', key)
   })
   if (!q.data || !s || !agents) return <Loading />
-  const decide = items.filter(x => x.level === 'decide'), rest = items.filter(x => x.level === 'read'), who = (id: string | null) => agents.find(a => a.id === id)
+  const decide = items.filter(x => x.level === 'decide'), rest = items.filter(x => x.level === 'read'), who = (id: string | null) => (everyone ?? agents).find(a => a.id === id)
   const Row = (x: QItem) => { const [I, l] = KIND[x.kind] ?? KIND.report; return <button type="button" key={x.key} className={`qi ${x.key === cur?.key ? 'on' : ''}`} aria-current={x.key === cur?.key} onClick={() => { setAt(x.key); setOpen(true) }}><span className={`sq ${x.level}`}><I size={16} /></span><span className="grow"><b className="clip">{x.title}</b><small className="clip">{x.line || l}</small></span><span className="qm">{x.priority < 2 && <span className={`pr p${x.priority}`}>{PRIORITY[x.priority]}</span>}<time>{ago(x.since)}</time>{who(x.agent) && <Avatar agent={who(x.agent)} size={18} />}</span></button> }
   return <div className="page wide">
     {!s.account?.signedIn && <div style={{ marginBottom: 18 }}><SignIn /></div>}
-    <Briefing agents={agents} />
-    <OrderBox agents={agents} />
+    {!s.captain.met && <Welcome />}
+    <Greeting />
+    {agents.length ? <OrderBox agents={agents} /> : <Starter />}
     {items.length ? <section className={`queue2 card ${open ? 'open' : ''}`} aria-label="What needs you"><div className="ql">
       {decide.length > 0 && <h2>{plural(decide.length, 'decision')}<small>work is standing still</small></h2>}{decide.map(Row)}
       {rest.length > 0 && <h2>To read<Button small kind="quiet" icon={L.CheckCheck} onClick={() => read(rest.map(r => r.key))}>Mark all read</Button></h2>}{rest.map(Row)}
       {q.data.snoozed > 0 && <p className="muted" style={{ padding: '8px 14px', fontSize: 12.5 }}>{q.data.snoozed} snoozed</p>}</div>
       <div className="qd">{cur && <Detail key={cur.key} x={cur} agent={who(cur.agent)} onDone={next} onBack={() => setOpen(false)} onRead={() => { void read([cur.key]); next() }} />}</div>
-    </section> : <section className="card clear"><L.CircleCheckBig size={34} strokeWidth={1.6} /><div className="grow"><h1>{say.calm}</h1><p className="muted">{s.live.length ? `${plural(s.live.length, 'run is', 'runs are')} under way. You will see it here when one needs a decision.` : agents.length ? say.idle : 'Set up agents that work to a goal and a schedule. You give the orders, they do the work.'}{q.data.snoozed ? ` ${q.data.snoozed} snoozed.` : ''}</p></div>{!agents.some(a => a.duty !== 'journal') && <Button kind="main" icon={L.UsersRound} onClick={() => go('/team/new')}>Set up an agent</Button>}</section>}
+    </section> : agents.length > 0 && <section className="card clear"><L.CircleCheckBig size={34} strokeWidth={1.6} /><div className="grow"><h1>{say.calm}</h1><p className="muted">{s.live.length ? `${plural(s.live.length, 'run is', 'runs are')} under way. You will see it here when one needs a decision.` : say.idle}{q.data.snoozed ? ` ${q.data.snoozed} snoozed.` : ''}</p></div></section>}
+    {(agents.length > 0 || items.length > 0) && <BoardGlance agents={agents} />}
     <CrewStatus agents={agents} />
     <Loop d={q.data.digest} agents={agents} />
     <Lanes agents={agents} />
+    <LogLine />
   </div>
 }
 
 function Detail({ x, agent, onDone, onBack, onRead }: { x: QItem; agent?: Agent; onDone: () => void; onBack: () => void; onRead: () => void }) {
   const task = useApi<any>(x.task ? `/api/tasks/${x.task}` : null, ['tasks', 'runs']).data, [note, setNote] = useState(''), [busy, setBusy] = useState(false), rep = x.report ?? task?.reportList?.[0]?.id, report = useApi<any>(rep && x.kind !== 'permission' && x.kind !== 'question' ? `/api/reports/${rep}` : null).data, [I, label] = KIND[x.kind] ?? KIND.report
   const review = async (verdict: string) => { setBusy(true); const r = await attempt(() => api('POST', `/api/tasks/${x.task}/review`, { verdict, note }), verdict === 'accept' ? say.accepted : say.back); setBusy(false); if (r) onDone() }
-  const run = task?.runList?.[0]
-  return <article><div className="qs"><header className="row" style={{ alignItems: 'flex-start', gap: 12 }}><span className="only-s"><Button small kind="quiet" icon={L.ChevronLeft} title="Back to the queue" onClick={onBack} /></span>{agent ? <Avatar agent={agent} size={52} /> : <span className={`sq ${x.level}`}><I size={17} /></span>}<div className="grow"><h1 style={{ fontSize: 18 }}>{x.title}</h1><p className="facts">{agent?.name ?? 'Your session'} · {label.toLowerCase()} · {x.level === 'decide' ? 'waiting' : 'since'} {ago(x.since)}{x.holds > 0 && <span className="chip warn"><L.Link2 size={12} />holds up {plural(x.holds, 'other task')}</span>}</p></div>
+  const run = task?.runList?.[0], answer = async (yes: boolean) => { setBusy(true); const r = await attempt(() => api('POST', `/api/steps/${x.step}/answer`, { yes, note }), yes ? say.accepted : say.back); setBusy(false); if (r) onDone() }
+  return <article><div className="qs"><header className="row" style={{ alignItems: 'flex-start', gap: 12 }}><span className="only-s"><Button small kind="quiet" icon={L.ChevronLeft} title="Back to the queue" onClick={onBack} /></span>{agent ? <Avatar agent={agent} size={52} /> : <span className={`sq ${x.level}`}><I size={17} /></span>}<div className="grow"><h1 style={{ fontSize: 18 }}>{x.title}</h1><p className="facts">{agent?.name ?? (x.kind === 'approval' || x.kind === 'flow' ? 'Workflow' : 'Your session')} · {label.toLowerCase()} · {x.level === 'decide' ? 'waiting' : 'since'} {ago(x.since)}{x.holds > 0 && <span className="chip warn"><L.Link2 size={12} />holds up {plural(x.holds, 'other task')}</span>}</p></div>
     <Menu button={o => <Button small kind="quiet" icon={L.Clock} title="Snooze" onClick={o} />} items={[['An hour', 60], ['This evening', Math.max(30, Math.round((new Date().setHours(19, 0, 0, 0) - Date.now()) / 60000))], ['Tomorrow morning', Math.round((new Date(Date.now() + 864e5).setHours(8, 30, 0, 0) - Date.now()) / 60000)]].map(([l, m]) => ({ label: l as string, icon: L.Clock, run: () => { void attempt(() => api('POST', '/api/attention/snooze', { key: x.key, minutes: m }), 'Snoozed'); onDone() } }))} /><Button small kind="quiet" icon={L.ArrowUpRight} title="Open in full (O)" onClick={() => go(x.link)} /></header>
     {x.ask ? <AskCard ask={x.ask} cwd={agent?.cwd ?? ''} compact onDone={onDone} /> : x.task && !task ? <Loading /> : <>
+      {x.body !== undefined && <>{x.kind === 'approval' && <h3>{x.line}</h3>}<div className="said"><Md text={x.body || 'Nothing was handed over.'} /></div>{x.step && <textarea rows={2} value={note} onChange={e => setNote(e.target.value)} placeholder="A note. It goes on with the work." aria-label="Note" />}</>}
       {task && x.kind === 'blocked' && <div className="m-note error"><L.OctagonAlert size={15} /><span>{run?.summary || run?.error || task.commentList.at(-1)?.body || 'The run stopped without an explanation.'}</span></div>}
       {task && x.kind !== 'blocked' && run?.summary && <div className="said"><Md text={run.summary} /></div>}
       {report && <div className="rbody"><h2>{report.title}</h2><Tiles metrics={report.metrics} /><Md text={report.body} /></div>}
       {task?.acceptance && x.level === 'decide' && <details><summary className="lab">Done when</summary><Md text={task.acceptance} /></details>}
       {task && x.level === 'decide' && <textarea rows={2} value={note} onChange={e => setNote(e.target.value)} placeholder={x.kind === 'blocked' ? 'What should the agent do? It is sent with the task when it runs again.' : 'A note for the agent (needed to send it back)'} aria-label="Note" />}</>}</div>
-    <footer>{task && x.level === 'decide' && !x.ask && <>{x.kind === 'review' ? <Button kind="main" icon={L.Check} busy={busy} onClick={() => review('accept')}>Accept</Button> : <Button kind="main" icon={L.RotateCcw} busy={busy} onClick={async () => { if (note.trim()) await attempt(() => api('POST', `/api/tasks/${x.task}/comment`, { body: note })); if (await attempt(() => api('PUT', `/api/tasks/${x.task}`, { status: 'ready' }), 'It will run again')) onDone() }}>Run again</Button>}{x.kind === 'review' ? <Button icon={L.Undo2} busy={busy} disabled={!note.trim()} onClick={() => review('reject')}>Send back</Button> : <Button icon={L.CircleSlash} onClick={async () => { if (await attempt(() => api('PUT', `/api/tasks/${x.task}`, { status: 'canceled' }), 'Task canceled')) onDone() }}>Give up on it</Button>}</>}
+    <footer>{x.step && <><Button kind="main" icon={L.Check} busy={busy} onClick={() => answer(true)}>Approve</Button><Button icon={L.Undo2} busy={busy} onClick={() => answer(false)}>Send back</Button></>}{x.body !== undefined && <Button kind="quiet" icon={L.ArrowUpRight} onClick={() => go(x.link)}>{x.kind === 'message' ? 'Answer' : 'Open the run'}</Button>}{task && x.level === 'decide' && !x.ask && <>{x.kind === 'review' ? <Button kind="main" icon={L.Check} busy={busy} onClick={() => review('accept')}>Accept</Button> : <Button kind="main" icon={L.RotateCcw} busy={busy} onClick={async () => { if (note.trim()) await attempt(() => api('POST', `/api/tasks/${x.task}/comment`, { body: note })); if (await attempt(() => api('PUT', `/api/tasks/${x.task}`, { status: 'ready' }), 'It will run again')) onDone() }}>Run again</Button>}{x.kind === 'review' ? <Button icon={L.Undo2} busy={busy} disabled={!note.trim()} onClick={() => review('reject')}>Send back</Button> : <Button icon={L.CircleSlash} onClick={async () => { if (await attempt(() => api('PUT', `/api/tasks/${x.task}`, { status: 'canceled' }), 'Task canceled')) onDone() }}>Give up on it</Button>}</>}
       {x.level === 'read' && <Button kind="main" icon={L.Check} onClick={onRead}>Read</Button>}{x.thread && !x.ask && <Button kind="quiet" icon={L.MessageSquare} onClick={() => go(`/threads/${x.thread}`)}>Conversation</Button>}{run && x.kind !== 'blocked' && !x.ask && <span style={{ marginLeft: 'auto' }}><Stars value={run.rating} onRate={n => attempt(() => api('POST', `/api/runs/${run.id}/rate`, { rating: n }))} /></span>}</footer></article>
 }
 /** How much of the work went round without the person, and how long work waited for them. */

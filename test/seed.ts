@@ -1,8 +1,10 @@
 // Fills a test instance with a small team at work, for looking at the pages.
 import { boot } from './harness.ts'
-export async function seeded(port: number) {
+/** `met` is false for a captain who arrives for the first time. */
+export async function seeded(port: number, met = true) {
   const s = await boot(port), { api, until, work } = s
   await api('PUT', '/api/settings', { mission: 'Keep the research site healthy and moving, and bring only real decisions to the person.' })
+  if (met) await api('PUT', '/api/captain', { name: 'Robin' })
   const mk = (b: any) => api('POST', '/api/agents', { cwd: work, max_parallel: 1, run_budget: 5, day_budget: 25, ...b })
   const ada = await mk({ name: 'Elena', face: 'elena', role: 'First officer', icon: 'compass', color: 0, goal: 'Turn the mission into finished work with few interruptions.', review: 'none', max_parallel: 2 })
   const bram = await mk({ name: 'Yuna', face: 'yuna', role: 'Engineer', icon: 'hammer', color: 1, goal: 'Ship small, tested changes.', review: 'lead', reports_to: ada.id })

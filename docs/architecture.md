@@ -10,16 +10,45 @@ One Node process, one SQLite file, one React client. No other services.
 | Restarts | systemd stops the service and nothing else. The service ends its own Claude processes, or the next start does after a crash; jobs in the background go on, and tasks that were cut off continue in their session | `server/processes.ts` |
 | Work | A task belongs to an agent. Doing it is a run. A run happens in a thread | `server/team.ts` |
 
+`server/projects.ts` holds the projects one installation works on. Agents, tasks, reports, standing orders, events, the log, the mission and the pause belong to one project each; a session belongs to the one it was started in, else to the one whose folder it is in. Every page says which project it is on, in the header `x-figment-project`. The crew tools show an agent its own project only. Limits on sessions, runs and dollars count all projects together.
+
 `server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.
 
 Agents hand in work, file reports and pass tasks on through the `crew` tools, an MCP server inside the process. Every session gets the general ones; only an agent at work can finish or review a task.
+
+## Working together
+
+Three modules stand on the two layers. They use them through a few openings and are not known to them: `toolsForAll` and `briefings` in `server/team.ts`, `extensions` in `server/threads.ts`, and the events on the bus.
+
+| What | Code | Keeps |
+| --- | --- | --- |
+| Messages | `server/messages.ts` | `channels`, `messages`, `deliveries` |
+| Workflows | `server/workflows.ts` runs them, `server/nodes.ts` holds the kinds of step, `server/templates.ts` the first drawings | `workflows`, `flows`, `steps` |
+| Skills and plugins | `server/plugins.ts` | `plugins`, `grants` |
+
+**Messages.** A message reaches whom it names with @, or the other one in a direct conversation. An agent at work hears it between two steps; one at rest is woken by a task of the kind `message`. Each answer is one step further from a person, and past four nobody is woken. If the sender has fewer rights than the receiver, the receiver answers with the sender's rights (`cap` on the task).
+
+**Workflows.** A drawing is nodes and edges. Starting it makes a flow with a copy of the drawing, so an edit never reaches what is under way. A step that needs an agent is a plain task with a `step_id`, so limits, review, blocking and cost work as for any other. A step starts when every way that leads to it is settled and at least one was taken; if none was, it is passed over. A way back to an earlier step does everything from there on anew, up to the limit of rounds. All state is in the database, and `look()` compares it with the tasks after every change and at the start.
+
+**A new kind of step** is one `addNodeType` in `server/nodes.ts`: its fields, its ways out, and `start`, which ends at once or says what it waits for. The page draws palette and form from that.
+
+**Skills.** The format is the open one with `SKILL.md`, and that of Claude Code plugins. A library stays at the commit it was fetched at until the captain asks for a newer one. A session gets a copy that holds only the skills given to its agent, with a head written anew, so a skill cannot grant itself tools or set hooks. Trusting a plugin loads all of it, and each new version has to be trusted again.
+
+**A plugin for Figment** can also hold workflows, `workflows/*.json` as saved from the canvas, and steps in `figment.json`. Both are data; a plugin never runs code in this process.
+
+```json
+{ "steps": [{ "type": "audit", "label": "Security audit", "icon": "shield", "hint": "Looks for what an attacker would",
+  "brief": "Audit {{field.scope}}. {{input}}", "acceptance": "Every finding names a file and a line.",
+  "fields": [{ "key": "scope", "label": "What to audit", "initial": "the last commit" }],
+  "choices": ["Safe", "Not safe"], "skills": ["threat-model"] }] }
+```
 
 ## What reaches the captain
 
 `server/attention.ts` alone decides:
 
-- **Decide.** Something stands still until you answer: permissions, questions, plans, reviews, blocked work. Always shown.
-- **Read.** Results of tasks you created, urgent ones, and those of agents set to show every result. Shown until read.
+- **Decide.** Something stands still until you answer: permissions, questions, plans, reviews, blocked work, approvals in a workflow. Always shown.
+- **Read.** Messages to you, workflows you started, results of tasks you created, urgent ones, and those of agents set to show every result. Shown until read.
 - **Loop.** The rest: hand-offs, a lead's reviews, retries, check-ins, routine results. Counted, never shown as an item.
 
 It also records how long work waited for you.
@@ -28,9 +57,15 @@ It also records how long work waited for you.
 
 `server/branches.ts` splits a conversation. A side chat is a copy with everything said so far, deals with one request, and is brought back as a note or discarded; the main transcript never holds its steps. A note is added without starting a turn, and Claude reads it with the next message. Claude has the same through the `side_chat` tool, which returns only the result. A side chat keeps the tools and the instructions of the main one, so what is cached of the conversation is used again.
 
+## Dictation
+
+The browser turns speech into text (`web/src/dictation.tsx`). When the person stops, `server/dictation.ts` has a small model correct what was misheard, given the names of the crew, the projects and the branch. The model has no tools and keeps no session; a reply whose length is too different is thrown away. Text sent while still speaking, or before the correction is back, goes as it was heard.
+
 ## The log
 
-`server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. One agent with the duty `journal` turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken by its standing order, and when the captain arrives after twenty minutes away. If nothing happened, it is not woken at all.
+`server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. A built-in agent, with the duty `journal`, turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken when a task is done, at most once an hour, and when the captain arrives after twenty minutes away. Without work by the crew it is not woken at all; the captain can still ask for it on the log's page.
+
+`server/builtin.ts` gives every project its log keeper. It can be turned off, not retired. It is not one of the crew: `agents()` leaves it out, so it is not in the crew's overview, their prompts, the scores or `@crew`, and `everyone()` adds it. Templates for the crew itself are `posts` in `web/src/voice.ts`.
 
 ## Faces
 
@@ -38,11 +73,13 @@ A person is a folder with one picture per mood: `calm`, `working`, `bored`, `con
 
 The people that come with the site are in `web/public/avatars`, with their names in `faces.json`; `portrait` and `sheet` go with each. The captain's own pictures are kept apart, in the folder `FIGMENT_AVATARS`, and win over these one by one. They come from the page under **Crew > Faces**, or are put there by hand as `<person>/<mood>.png` (also JPEG, WebP, AVIF, GIF, SVG).
 
+On the first visit to the bridge the captain is asked for a name and a picture. Both can be skipped, and changed under **Settings**. The name is a setting and goes into every agent's prompt; the picture is in `.captain` in the same folder, and no agent can wear it.
+
 ## Side by side
 
 Every session is a Claude process of its own, and so is every task the crew carries out. How many run at once follows the machine: four for each processor core, two of them kept for the captain, and none that would leave less than a tenth of the memory. Settings > Parallel work changes the numbers. An agent takes as many tasks as fit, unless it keeps one long conversation or writes the log. A run that waits for the captain does not count towards the crew's share.
 
-Tasks of one agent may meet in one folder. Agents are told so; with "Own worktree for each task" they cannot get in each other's way at all.
+Tasks of one agent may meet in one folder. Agents are told so, and what else is under way there; with "Own worktree for each task" they cannot get in each other's way at all.
 
 ## What keeps the loop from running away
 

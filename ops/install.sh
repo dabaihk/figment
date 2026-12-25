@@ -22,7 +22,7 @@ node node_modules/typescript/bin/tsc -p .
 node node_modules/vite/bin/vite.js build --logLevel warn
 
 install -d -m 700 /etc/$name
-install -d -m 700 -o "$user" -g "$group" /var/lib/$name /var/lib/$name-worktrees /var/lib/$name-avatars
+install -d -m 700 -o "$user" -g "$group" /var/lib/$name /var/lib/$name-worktrees /var/lib/$name-projects /var/lib/$name-plugins /var/lib/$name-avatars
 if [ ! -e $f ]; then
   install -m 600 /dev/null $f; sed "s|/var/lib/figment|/var/lib/$name|; s|/etc/figment/figment.env|$f|" ops/figment.env.example > $f
   set_() { v=$(printf %s "$2" | sed 's/[&|\\]/\\&/g'); sed -i "s|^$1=.*|$1=$v|" $f; }

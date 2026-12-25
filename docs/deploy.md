@@ -16,10 +16,20 @@ The running copy belongs to root and lies outside the folders agents work in, so
 | `/etc/figment/figment.env` | Settings, readable by root only. [The example](../ops/figment.env.example) explains each one. Restart the service after a change |
 | `/var/lib/figment` | The database |
 | `/var/lib/figment-worktrees` | Worktrees of agents that get one per task |
+| `/var/lib/figment-projects` | Projects you add on the page, a folder each |
+| `/var/lib/figment-plugins` | Skills and plugins you add or write on the page |
 | `/var/lib/figment-avatars` | Pictures of the crew that you added or replaced |
 | `journalctl -u figment` | The log |
 
 Put `ANTHROPIC_API_KEY` into the settings file, or sign in with a Claude Console account from the page itself.
+
+## Projects
+
+One installation is one fixed copy of Figment that works on any number of projects. A project is a folder with its own crew, mission, board, standing orders, reports and log. Settings, sign-in, session slots and the daily limit are shared.
+
+The first project is the folder in `FIGMENT_DEFAULT_CWD`, or the first of `FIGMENT_ROOTS`. Add others with the project button at the top left: an empty one or a clone goes into `/var/lib/figment-projects`; a folder inside `FIGMENT_ROOTS` can be used where it is. A new project offers a small crew to begin with, or starts with a copy of another project's. Removing a project from the page keeps its folder and records; adding the same folder again brings them back.
+
+An installation from before projects goes on as it was: all it has becomes its first project.
 
 ## Through SSH
 

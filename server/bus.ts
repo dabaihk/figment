@@ -7,9 +7,10 @@ export const bus = new EventEmitter()
 bus.setMaxListeners(100)
 
 let since = 0
+/** `payload.project` says which project it happened in. */
 export function emit(type: string, title: string, payload: Record<string, any> = {}, source = ''): CrewEvent {
   const at = Date.now()
-  const id = insert('events', { at, type, source, title, payload })
+  const id = insert('events', { at, type, source, title, payload, project: payload.project ?? 'main' })
   if (++since >= 500) { since = 0; run('delete from events where id < ?', id - 20000) }
   const e = { id, at, type, source, title, payload }
   bus.emit('event', e)

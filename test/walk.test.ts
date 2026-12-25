@@ -2,13 +2,19 @@
 import { seeded } from './seed.ts'
 import { check, failures } from './harness.ts'
 const { chromium } = await import('playwright-core')
-const s = await seeded(18860), b = await chromium.launch()
+const s = await seeded(18860, false), b = await chromium.launch()
 try {
   const c = await b.newContext({ viewport: { width: 1440, height: 900 } }); await c.addCookies([{ name: 'figment_local', value: s.cookie, url: s.base }])
   await c.addInitScript(() => { (window as any).SpeechRecognition = (window as any).webkitSpeechRecognition = class { constructor() { (window as any).recogniser = this } start() {} stop() { setTimeout(() => (this as any).onend?.()) } abort() {} } })
   const p = await c.newPage(); p.setDefaultTimeout(8000); p.on('pageerror', (e: any) => check('no script error', false, e.message))
+  // the first arrival: a name and a picture, asked once
+  await p.goto(s.base + '/'); const hi = p.getByRole('dialog'); await hi.waitFor(); if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/welcome.png` })
+  check('the name can be typed at once', await hi.getByLabel('Your name').evaluate((e: Element) => e === document.activeElement)); check('a name is needed to save', await hi.getByRole('button', { name: 'Save' }).isDisabled()); await hi.getByLabel('Your name').fill('Robin')
+  await hi.locator('input[type=file]').setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64') }); await hi.locator('.pic img').waitFor()
+  await hi.getByRole('button', { name: 'Save' }).click(); await hi.waitFor({ state: 'detached' }); const met = (await s.api('GET', '/api/state')).captain; check('the captain is asked for a name and a picture', met.met && met.name === 'Robin' && !!met.picture, met)
+  await p.goto(s.base + '/team'); await p.locator('.org img[src^="/avatars/you"]').filter({ visible: true }).first().waitFor(); check('the crew page shows the captain', (await p.locator('main').innerText()).includes('Captain Robin'))
   // the queue: answer in place
-  await p.goto(s.base + '/'); await p.waitForSelector('.qi')
+  await p.goto(s.base + '/'); await p.waitForSelector('.qi'); check('the captain is asked only once', await p.getByRole('dialog').count() === 0)
   const n = await p.locator('.qi .sq.decide').count()
   await p.getByRole('button', { name: /Pick a button colour/ }).first().click(); await p.locator('.opt', { hasText: 'Green' }).click()
   await p.waitForFunction((n: number) => document.querySelectorAll('.qi .sq.decide').length < n, n); check('a question is answered from the queue', true)
@@ -25,6 +31,12 @@ try {
   check('the main chat marks it', (await p.locator('.thread').first().locator('.mark').innerText()).includes('which port'))
   await p.locator('.side-chat').getByRole('button', { name: /Bring back/ }).click(); await p.getByRole('menuitem', { name: /last answer/i }).click(); await p.waitForSelector('.brought'); await p.waitForURL(main); check('its answer comes back into the chat', (await p.locator('.brought').innerText()).includes('which port is it'))
   await p.locator('.m-user').first().hover(); const said = await p.locator('.m-user').count(); await p.locator('.m-user').nth(1).hover(); await p.locator('.m-user').nth(1).getByRole('button', { name: 'Edit in a fork' }).click(); await p.waitForURL((u: URL) => u.href !== main && /threads\/[0-9a-f-]{36}$/.test(u.href)); await p.waitForSelector('.m-user'); check('asking differently forks from just before', await p.locator('.m-user').count() < said && (await p.locator('.box textarea').inputValue()).includes('be slow'), await p.locator('.box textarea').inputValue())
+  // projects: a new one has a crew of its own, and the way back
+  await p.goto(s.base + '/'); await p.locator('.rail .menu-at button').click(); await p.getByRole('menuitem', { name: 'New project' }).click(); await p.getByLabel('Name', { exact: true }).fill('Second ship'); await p.getByRole('button', { name: 'Create project' }).click()
+  await p.waitForURL(/\/team$/); await p.locator('.rail .menu-at button', { hasText: 'Second ship' }).waitFor(); await p.waitForTimeout(600); check('a new project opens with no crew', await p.locator('.acard').count() === 0)
+  await p.locator('.rail a[href="/"]').last().click(); await p.locator('.starter').waitFor(); if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/starter.png` }); check('a new project is offered a crew, not a log', !/log keeper/i.test(await p.locator('main').innerText()))
+  await p.getByRole('button', { name: 'Start with this crew' }).click(); await p.locator('.order').waitFor(); await p.locator('.mate').nth(2).waitFor(); check('one click brings a first crew', await p.locator('.mate').count() === 3 && await p.locator('.starter').count() === 0)
+  await p.locator('.rail .menu-at button').click(); await p.getByRole('menuitem').first().click(); await p.waitForSelector('.qi, .clear, .queue2'); await p.goto(s.base + '/team'); await p.locator('main').getByText((await s.api('GET', '/api/agents'))[0].name).filter({ visible: true }).first().waitFor(); check('switching back shows the first crew again', true)
   // terminal, and a lost connection
   await p.goto(s.base + '/files?tab=terminal'); await p.getByRole('button', { name: 'Open a terminal' }).click(); await p.waitForSelector('.xterm-screen'); await p.waitForTimeout(900); await p.keyboard.type('echo $((6*7))\n'); await p.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('42')); check('the terminal takes commands', true)
   await c.setOffline(true); await p.evaluate(() => 0); await c.setOffline(false); await p.reload(); await p.waitForFunction(() => document.querySelector('.xterm-rows')?.textContent?.includes('42'), null, { timeout: 8000 }); check('the terminal is still there after a reload', true)
@@ -37,10 +49,15 @@ try {
   await speak('fix the', false); check('words show while they are spoken', (await p.locator('.hearing').innerText()).includes('fix the') && await p.locator('.box textarea').inputValue() === '')
   await speak('fix the header', true); await speak('and test it', true); await p.waitForTimeout(100); check('spoken words land in the message', await p.locator('.box textarea').inputValue() === 'fix the header and test it', await p.locator('.box textarea').inputValue())
   await p.getByRole('button', { name: 'Stop dictation' }).click(); await p.waitForSelector('.hearing', { state: 'detached' })
-  // the bridge: an order to an agent, spoken, and the log keeper
+  await p.locator('.box textarea').fill('Please'); await p.getByRole('button', { name: /^Dictate/ }).click(); await speak('ask cloud code about it', true); await p.getByRole('button', { name: 'Stop dictation' }).click(); await p.waitForSelector('.hearing.fixed', { timeout: 20000 })
+  check('misheard words are corrected after dictation', await p.locator('.box textarea').inputValue() === 'Please ask Claude Code about it', await p.locator('.box textarea').inputValue())
+  await p.getByRole('button', { name: 'Undo' }).click(); check('and one click takes the correction back', await p.locator('.box textarea').inputValue() === 'Please ask cloud code about it' && await p.locator('.hearing').count() === 0, await p.locator('.box textarea').inputValue()); await p.locator('.box textarea').fill('')
+  // the bridge: an order to an agent, spoken, and the board
   await p.goto(s.base + '/'); await p.waitForSelector('.order'); await p.locator('.order').getByRole('button', { name: /^Dictate/ }).click(); await speak('Check the feed again. Tell me what is wrong', false); await p.getByRole('button', { name: 'Give the order' }).click()
   const order: any = await s.until('the order', async () => (await s.api('GET', '/api/tasks')).find((t: any) => t.title === 'Check the feed again.')); check('an order goes to the first officer, with words still being spoken', order.agent_id === (await s.api('GET', '/api/agents')).find((a: any) => a.name === 'Elena').id && order.brief.endsWith('what is wrong'), order)
-  await p.getByRole('button', { name: 'Sign on the log keeper' }).click(); await p.waitForSelector('.brief .recap', { timeout: 20000 }); check('the log keeper signs on and briefs', (await p.locator('.brief').innerText()).includes('The header is in review') && !(await p.locator('.brief').innerText()).includes('Waiting for you: nothing'), await p.locator('.brief').innerText())
+  const home = await p.locator('main').innerText(); check('the board is on the bridge, the log is not', await p.locator('.glance a', { hasText: 'Weekly summary' }).count() === 1 && !(await p.locator('main .recap').count()) && !/log keeper/i.test(home), home)
+  check('the log keeper is not among the crew', (await p.goto(s.base + '/team'), await p.locator('.acard').first().waitFor(), !(await p.locator('.org').innerText()).includes('Log keeper')))
+  await s.api('POST', '/api/journal/write').catch(() => {}); await s.until('the log', async () => { const x = await s.api('GET', '/api/briefing'); return x.recap && !x.writing })
   await p.goto(s.base + '/journal'); await p.waitForSelector('.logbook li'); check('the journal shows its entries by time', /\d\d:\d\d/.test(await p.locator('.logbook').first().innerText()))
   // faces: replace a picture, add a person, wear it
   await p.goto(s.base + '/team/faces'); await p.locator('.person', { hasText: 'Lila' }).click(); await p.getByRole('button', { name: 'Change pictures' }).click()

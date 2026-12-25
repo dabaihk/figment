@@ -32,6 +32,14 @@ try {
   const zoe = await api('POST', '/api/avatars', { name: 'Zoë Ray', trait: 'New here', pictures: { calm: PNG } }); check('a person is added', zoe.id === 'zoe-ray' && !zoe.shipped && !zoe.moods.happy, zoe)
   check('a second one of the same name gets an address of its own', (await api('POST', '/api/avatars', { name: 'Zoë Ray', pictures: { calm: PNG } })).id === 'zoe-ray-2')
   mkdirSync(join(dir, 'data-avatars/kim')); writeFileSync(join(dir, 'data-avatars/kim/calm.png'), Buffer.from(PNG.split(',')[1], 'base64')); check('a folder put there by hand counts', (await api('GET', '/api/avatars')).some((f: any) => f.id === 'kim' && f.name === 'Kim'))
+  // the captain
+  const who = async () => (await api('GET', '/api/state')).captain, count = (await api('GET', '/api/avatars')).length
+  check('nobody knows the captain at first', !(await who()).met && (await get('/avatars/you')).status === 404)
+  check('skipping counts as an answer', (await api('PUT', '/api/captain', {})).met && (await who()).name === '')
+  const cap = await api('PUT', '/api/captain', { name: '  Robin\n Hale ', picture: PNG }); check('the captain has a name on one line and a picture', cap.name === 'Robin Hale' && (await get(cap.picture)).headers.get('content-type') === 'image/png', cap)
+  check('the picture needs a way in, and is no face for an agent', (await fetch(base + cap.picture)).status === 403 && (await api('GET', '/api/avatars')).length === count)
+  check('only a picture is taken for the captain', await refused(api('PUT', '/api/captain', { name: 'X', picture: svg('<html>') })) === 400 && (await who()).name === 'Robin Hale')
+  check('a new name keeps the picture, and the picture can go', (await api('PUT', '/api/captain', { name: 'Robin' })).picture === cap.picture && (await api('PUT', '/api/captain', { picture: null })).picture === null && (await who()).name === 'Robin')
   // moods
   const mk = (name: string, more = {}) => api('POST', '/api/agents', { name, role: 'Engineer', cwd: work, review: 'none', face: 'zoe-ray', ...more }), mood = async (a: any) => (await api('GET', '/api/moods'))[a.id]
   const a = await mk('Ann'), db = new DatabaseSync(join(dir, 'data', readdirSync(join(dir, 'data')).find(f => f.endsWith('.db'))!)); db.exec('pragma busy_timeout=4000')
@@ -39,6 +47,7 @@ try {
   db.prepare('update agents set updated_at=? where id=?').run(Date.now() - 5 * 3_600_000, a.id); const b = await mood(a); check('bored after hours without work', b.mood === 'bored' && b.why.includes('5 hours'), b)
   const task = (title: string, brief: string, agent = a) => api('POST', '/api/tasks', { title, brief, agent_id: agent.id }), feels = (m: string, agent = a) => until(m, async () => { const x = await mood(agent); return x.mood === m && x })
   await task('Slow one', 'be slow'); check('working while it works', (await feels('working')).why.includes('Slow one')); check('happy when done', (await feels('happy')).why.includes('Slow one'))
+  check('an agent is told the name of the captain', JSON.stringify(first.mock.seen).includes('the captain, whose name is Robin.'))
   const c = await mk('Cat'); await task('Broken', 'It breaks.', c); check('worried when it goes wrong', (await feels('worried', c)).why.includes('Broken'))
   const d = await mk('Dot'); await task('Pick', 'First ask the captain.', d); check('confused while a question is open', (await feels('confused', d)).why.includes('waits for the answer'))
   await api('PUT', `/api/agents/${c.id}`, { enabled: false }); check('asleep when off duty', (await mood(c)).mood === 'asleep')

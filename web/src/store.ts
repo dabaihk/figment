@@ -1,9 +1,15 @@
 // Talks to the server: plain requests, plus one socket that says what changed and streams the open threads.
 import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 
+/** The project this page is on. Each tab keeps its own; a new one opens on the last chosen. */
+const kept = (s: () => Storage) => { try { return s().getItem('figment:project') } catch { return null } }
+export const project = kept(() => sessionStorage) || kept(() => localStorage) || 'main'
+export function openProject(id: string, to = '/') { try { sessionStorage.setItem('figment:project', id); localStorage.setItem('figment:project', id) } catch { /* full */ } location.href = to }
+try { sessionStorage.setItem('figment:project', project) } catch { /* full */ }
+
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response
-  try { r = await fetch(path, { method, headers: { 'x-figment': '1', ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }) }
+  try { r = await fetch(path, { method, headers: { 'x-figment': '1', 'x-figment-project': project, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }) }
   catch { throw new Error('The server cannot be reached. Check the connection and try again.') }
   const v = await r.json().catch(() => ({ error: `The server answered with ${r.status}.` }))
   if (!r.ok) throw new Error(v.error ?? `The server answered with ${r.status}.`)
@@ -106,7 +112,9 @@ export function go(to: string, replace = false) { if (to === here.get()) return;
 export function useRoute() { const u = new URL(useStore(here), location.origin); return { path: u.pathname, parts: u.pathname.split('/').filter(Boolean), q: u.searchParams } }
 
 // ---------------------------------------------------------------- preferences kept in this browser
+const PER_PROJECT = ['cwd', 'files-root', 'board-agent']
 export function useLocal<T>(key: string, initial: T): [T, (v: T) => void] {
+  if (project !== 'main' && PER_PROJECT.includes(key)) key = `${key}@${project}`
   const [v, set] = useState<T>(() => { try { const r = localStorage.getItem(`figment:${key}`); return r === null ? initial : JSON.parse(r) } catch { return initial } })
   return [v, useCallback((n: T) => { set(n); try { localStorage.setItem(`figment:${key}`, JSON.stringify(n)) } catch { /* full */ } }, [key])]
 }
