@@ -11,11 +11,18 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}/
 const ASIDE = `<system-reminder>This is a side chat. It split off from the main conversation, which goes on without it. Deal with the one request below, using what you know from the conversation, and stop there. Do not go on with the main work. The steps you take stay here: at most your final answer is brought back, so let it stand on its own.</system-reminder>`
 const row = (id: string) => one('select * from threads where id=?', id)
 
+/** Claude Code writes the conversation down a moment after it is said. In the first moment of a session there is nothing to copy yet, so wait for it. */
+async function copy(parent: Thread, upToMessageId: string | undefined, title: string) {
+  for (const end = Date.now() + 5000; ; await new Promise(r => setTimeout(r, 100))) {
+    try { return await forkSession(parent.id, { dir: parent.cwd, upToMessageId, title }) }
+    catch (e: any) { if (parent.state === 'ready' || parent.state === 'rest' || Date.now() > end || !/no messages to fork|not found/.test(e.message)) throw e }
+  }
+}
 async function split(parent: Thread, kind: 'fork' | 'side', title: string, upTo?: string): Promise<string> {
   parent.load()
   const cut = upTo && UUID.exec(upTo)?.[0]
   if (upTo && !cut) throw new Problem('A branch can start only at a message.')
-  const { sessionId } = await forkSession(parent.id, { dir: parent.cwd, upToMessageId: cut, title }), at = Date.now()
+  const { sessionId } = await copy(parent, cut, title), at = Date.now()
   insert('threads', {
     id: sessionId, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, mine: 1, created_at: at, active_at: at,
     parent_id: parent.id, branch: kind, parent_at: upTo ?? parent.items.list.filter(i => !i.live && !i.parent).at(-1)?.id ?? null,
