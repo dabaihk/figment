@@ -23,6 +23,10 @@ Agents hand in work, file reports and pass tasks on through the `crew` tools, an
 
 It also records how long work waited for you.
 
+## Side chats and forks
+
+`server/branches.ts` splits a conversation. A side chat is a copy with everything said so far, deals with one request, and is brought back as a note or discarded; the main transcript never holds its steps. A note is added without starting a turn, and Claude reads it with the next message. Claude has the same through the `side_chat` tool, which returns only the result. A side chat keeps the tools and the instructions of the main one, so what is cached of the conversation is used again.
+
 ## The log
 
 `server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. One agent with the duty `journal` turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken by its standing order, and when the captain arrives after twenty minutes away. If nothing happened, it is not woken at all.

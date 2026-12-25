@@ -13,7 +13,7 @@ export type Item = {
   text?: string
   images?: string[]
   live?: boolean
-  tone?: 'info' | 'error' | 'agent'
+  tone?: 'info' | 'error' | 'agent' | 'back'
   tool?: { name: string; input: any; result?: string; images?: string[]; error?: boolean; done?: boolean; elapsed?: number; clipped?: boolean }
   meta?: Record<string, any>
 }
@@ -133,6 +133,8 @@ const imagesOf = (content: any): string[] => !Array.isArray(content) ? [] : cont
   .map(b => `data:${b.source.media_type};base64,${b.source.data}`)
 
 function notice(text: string, id: string, ts: number): Item | undefined {
+  const back = /^\s*<side-chat id="([\w-]+)" title="([^"]*)">\n([\s\S]*)\n<\/side-chat>/.exec(text)
+  if (back) return { id, kind: 'notice', ts, tone: 'back', text: back[3], meta: { from: back[1], title: back[2] } }
   const tag = /^\s*<(task-notification|agent-message|teammate-message|cross-session-message)\b/.exec(text)
   if (!tag) return
   const summary = /<summary>([\s\S]*?)<\/summary>/.exec(text)?.[1]

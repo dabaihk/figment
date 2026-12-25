@@ -19,13 +19,13 @@ const shrink = (file: Blob) => new Promise<string>((ok, no) => {
   img.onerror = () => no(new Error('That file is not an image Claude can read.')); img.src = url
 })
 
-export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocus, placeholder }: { id: string; cwd: string; view?: View; settings: Settings; onSettings: (p: Partial<Settings>) => void; onSend: (text: string, images: string[], how?: 'queue' | 'steer' | 'stop') => Promise<boolean>; autoFocus?: boolean; placeholder?: string }) {
+export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocus, placeholder, onSide, plain }: { onSide?: (text: string, images: string[]) => Promise<boolean>; plain?: boolean; id: string; cwd: string; view?: View; settings: Settings; onSettings: (p: Partial<Settings>) => void; onSend: (text: string, images: string[], how?: 'queue' | 'steer' | 'stop') => Promise<boolean>; autoFocus?: boolean; placeholder?: string }) {
   const [text, setText] = useLocal(`draft:${id}`, ''), [images, setImages] = useState<string[]>([]), [busy, setBusy] = useState(false), [drop, setDrop] = useState(false), [pop, setPop] = useState<{ kind: '/' | '@'; q: string; from: number }>(), [at, setAt] = useState(0)
   const box = useRef<HTMLTextAreaElement>(null), file = useRef<HTMLInputElement>(null)
   const commands = useApi<any[]>(`/api/commands?cwd=${encodeURIComponent(cwd)}`, ['settings']).data ?? []
   const files = useApi<any[]>(pop?.kind === '@' ? `/api/find?cwd=${encodeURIComponent(cwd)}&q=${encodeURIComponent(pop.q)}` : null).data ?? []
   const working = !!view && ['running', 'waiting', 'starting'].includes(view.state)
-  const choices = pop?.kind === '/' ? commands.filter(c => c.name.toLowerCase().includes(pop.q.toLowerCase())).slice(0, 40).map(c => ({ key: c.name, label: `/${c.name}`, hint: c.description })) : files.slice(0, 20).map(f => ({ key: f.path, label: f.name, hint: '' }))
+  const choices = pop?.kind === '/' ? [...(onSide ? [{ name: 'btw', description: 'Ask on the side. The main chat stays as it is.' }] : []), ...commands].filter(c => c.name.toLowerCase().includes(pop.q.toLowerCase())).slice(0, 40).map(c => ({ key: c.name, label: `/${c.name}`, hint: c.description })) : files.slice(0, 20).map(f => ({ key: f.path, label: f.name, hint: '' }))
   useLayoutEffect(() => { const b = box.current; if (b) { b.style.height = '0'; b.style.height = `${Math.min(b.scrollHeight + 2, innerHeight * 0.4)}px` } }, [text])
   useEffect(() => { setAt(0) }, [pop?.q, pop?.kind])
   // Spoken words go in at the cursor, which then moves behind them.
@@ -37,7 +37,7 @@ export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocu
   }
   const choose = (label: string) => { const c = box.current!.selectionStart, n = `${text.slice(0, pop!.from)}${pop!.kind === '@' ? '@' : ''}${label} ${text.slice(c)}`; setText(n); setPop(undefined); box.current!.focus() }
   const add = async (list: Iterable<File>) => { for (const f of list) if (f.type.startsWith('image/')) await attempt(async () => { const d = await shrink(f); setImages(i => [...i, d].slice(0, 8)) }); else toast('Only images can be attached. Mention files in the project with @.', true) }
-  const send = async (how?: 'queue' | 'steer' | 'stop') => { const said = join(latest.current, d.finish()); if ((!said.trim() && !images.length) || busy) return; setBusy(true); if (await onSend(said, images, how)) { setText(''); setImages([]) } else setText(said); setBusy(false); box.current?.focus() }
+  const send = async (how?: 'queue' | 'steer' | 'stop' | 'side') => { const said = join(latest.current, d.finish()); if ((!said.trim() && !images.length) || busy) return; setBusy(true); const aside = onSide && /^(?:\/btw\s|btw[:,]\s?)\s*([\s\S]+)/i.exec(said); if (aside ? await onSide(aside[1], images) : how === 'side' ? await onSide!(said, images) : await onSend(said, images, how)) { setText(''); setImages([]) } else setText(said); setBusy(false); box.current?.focus() }
   return <div className="compose"><div>
     {view && view.queue.length > 0 && <div className="queue">{view.queue.map(q => <div key={q.id}><L.ListEnd size={14} className="muted" /><span className="grow clip">{q.text || 'Images'}{q.images ? ` · ${q.images} image${q.images > 1 ? 's' : ''}` : ''}</span><Button small kind="quiet" icon={L.Pencil} title="Edit" onClick={() => { setText(text ? `${text}\n${q.text}` : q.text); void api('DELETE', `/api/queue/${q.id}`); box.current?.focus() }} /><Button small kind="quiet" icon={L.X} title="Remove from the queue" onClick={() => attempt(() => api('DELETE', `/api/queue/${q.id}`))} /></div>)}</div>}
     <div className={`box ${drop ? 'drop' : ''}`} onDragOver={e => { e.preventDefault(); setDrop(true) }} onDragLeave={() => setDrop(false)} onDrop={e => { e.preventDefault(); setDrop(false); void add(e.dataTransfer.files) }}>
@@ -51,14 +51,14 @@ export function Composer({ id, cwd, view, settings, onSettings, onSend, autoFocu
             if (e.key === 'Enter' || e.key === 'Tab') { e.preventDefault(); return choose(choices[at].label) }
             if (e.key === 'Escape') { e.preventDefault(); return setPop(undefined) }
           }
-          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { if (matchMedia('(pointer:coarse)').matches && !e.metaKey && !e.ctrlKey) return; e.preventDefault(); void send(working && (e.metaKey || e.ctrlKey) ? 'steer' : undefined) }
+          if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { if (matchMedia('(pointer:coarse)').matches && !e.metaKey && !e.ctrlKey) return; e.preventDefault(); void send(e.altKey && onSide ? 'side' : working && (e.metaKey || e.ctrlKey) ? 'steer' : undefined) }
           if (e.key === 'Escape' && working) { e.preventDefault(); void attempt(() => api('POST', `/api/threads/${id}/stop`)) }
         }} />
       <Hearing d={d} />
       <footer><input ref={file} type="file" accept="image/*" multiple hidden onChange={e => { void add([...e.target.files!]); e.target.value = '' }} /><Button small kind="quiet" icon={L.Paperclip} title="Attach images" onClick={() => file.current?.click()} /><Mic d={d} />
-        <Pickers value={settings} onChange={onSettings} /><span className="grow" />{view && <Ring {...view.context} />}
+        {!plain && <Pickers value={settings} onChange={onSettings} />}{onSide && <Button small kind="quiet" icon={L.MessagesSquare} title={text.trim() ? 'Send this as a side chat (Alt+Enter)' : 'Start a side chat'} onClick={() => text.trim() || d.heard ? void send('side') : void onSide('', [])} />}<span className="grow" />{view && <Ring {...view.context} />}
         {working && <Button small icon={L.Square} title="Stop this turn (Esc)" onClick={() => attempt(() => api('POST', `/api/threads/${id}/stop`))} style={{ marginLeft: 5 }} />}
-        {working && (text.trim() || d.heard) ? <Menu button={o => <Button small kind="main" icon={L.ListEnd} busy={busy} onClick={o}>Send</Button>} items={[{ label: 'Queue', hint: 'Sent when this turn ends · Enter', icon: L.ListEnd, run: () => send('queue') }, { label: 'Send now', hint: 'Claude reads it at its next step · Ctrl+Enter', icon: L.CornerDownRight, run: () => send('steer') }, { label: 'Stop and send', hint: 'Interrupts what it is doing', icon: L.OctagonX, run: () => send('stop') }]} />
+        {working && (text.trim() || d.heard) ? <Menu button={o => <Button small kind="main" icon={L.ListEnd} busy={busy} onClick={o}>Send</Button>} items={[{ label: 'Queue', hint: 'Sent when this turn ends · Enter', icon: L.ListEnd, run: () => send('queue') }, { label: 'Send now', hint: 'Claude reads it at its next step · Ctrl+Enter', icon: L.CornerDownRight, run: () => send('steer') }, ...(onSide ? [{ label: 'Side chat', hint: 'Asks a copy, while this goes on · Alt+Enter', icon: L.MessagesSquare, run: () => send('side') }] : []), { label: 'Stop and send', hint: 'Interrupts what it is doing', icon: L.OctagonX, run: () => send('stop') }]} />
           : <Button small kind="main" icon={L.ArrowUp} busy={busy} disabled={!text.trim() && !images.length && !d.heard} title="Send" onClick={() => send()} style={{ marginLeft: 5 }} />}
       </footer>
     </div></div></div>

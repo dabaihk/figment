@@ -22,6 +22,7 @@ function reply(body: any): Block[] {
       const id = /Then call review_task for (T-\d+)/.exec(prompt)![1], bad = /DRAFT ONLY/.test(prompt)
       return step === 0 ? crew('review_task', { task: id, verdict: bad ? 'reject' : 'accept', score: bad ? 40 : 88, reason: bad ? 'It is only a draft. Finish it.' : 'All criteria are met.' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: 'Reviewed.' }) : say('Review done.')
     }
+    if (/make a detour/.test(prompt)) return step === 0 ? crew('side_chat', { request: 'Look up the port', keep: 'result' }) : step === 1 ? crew('finish_task', { outcome: 'done', summary: `The detour said: ${last.slice(0, 200)}` }) : say('Handed in.')
     if (/Call read_chronicle/.test(prompt)) {
       const to = /From [\d: -]+ to ([\d-]+) ([\d:]+)\./.exec(JSON.stringify(msgs)), saw = /was asked: ([^|\\]*)/.exec(JSON.stringify(msgs))?.[1]?.trim()
       const waits = /## Waiting for the captain now(.*?)## Chronicle/.exec(JSON.stringify(msgs))?.[1].match(/- [^(:]+/g)?.slice(0, 2).map(x => x.slice(2).trim()).join(' and ')
@@ -38,6 +39,10 @@ function reply(body: any): Block[] {
     if (step === 2) return crew('finish_task', { outcome: 'done', summary: 'Checked every page and filed a report. No errors.' })
     return say('The task is handed in.')
   }
+  if (/make a detour/.test(prompt)) return step === 0 ? crew('side_chat', { request: /for long/.test(prompt) ? 'Be extremely slow' : /disposable/.test(prompt) ? 'Deploy it' : 'Look up the port', keep: /disposable/.test(prompt) ? 'nothing' : 'result' }) : say(`The detour said: ${last.slice(0, 200)}`)
+  if (/extremely slow/.test(prompt)) return say(Array.from({ length: 1500 }, (_, i) => `word${i}`).join(' '))
+  if (/what came back/.test(prompt)) return say(`I see: ${/<side-chat[\s\S]*?<\/side-chat>/.exec(textOf(msgs.slice(-3).map((m: any) => ({ type: 'text', text: textOf(m.content) }))))?.[0] ?? 'nothing'}`)
+  if (/Write the note that goes back/.test(prompt)) return say('Summary: use port 8080.')
   const to = /delegate to (\w+)/.exec(prompt)?.[1]
   if (to) return step === 0 ? crew('create_task', { title: `Handed over to ${to}`, brief: 'x', acceptance: 'x', agent: to }) : say(last.slice(0, 300))
   if (/ask me/i.test(prompt)) return step === 0 ? use('AskUserQuestion', { questions: [{ question: 'Which colour should the button be?', header: 'Colour', multiSelect: false, options: [{ label: 'Blue', description: 'Matches the links' }, { label: 'Green', description: 'Reads as go' }] }] }) : say(`You chose: ${last.slice(0, 200)}`)

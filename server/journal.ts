@@ -54,7 +54,9 @@ async function chronicle(from: number, to: number) {
   for (const f of open) {
     if (f.cwd) folders.add(f.cwd)
     // The last thing said before each new request is the answer to the one before.
-    const items = readBack(f.file, Infinity, 120).items.filter(i => i.ts > from && i.ts <= to && !i.parent && (i.kind === 'user' || i.kind === 'text')), turns: { at: number; ask: string; answer: string }[] = []
+    // A branch begins as a copy of the conversation it left. Only what came after is its own.
+    const born = one('select created_at from threads where id=? and parent_id is not null', f.id)?.created_at ?? 0
+    const items = readBack(f.file, Infinity, 120).items.filter(i => i.ts > Math.max(from, born) && i.ts <= to && !i.parent && (i.kind === 'user' || i.kind === 'text')), turns: { at: number; ask: string; answer: string }[] = []
     for (const i of items) { if (i.kind === 'user') turns.push({ at: i.ts, ask: i.text ?? '', answer: '' }); else { if (!turns.length) turns.push({ at: i.ts, ask: '', answer: '' }); const t = turns.at(-1)!; t.answer = i.text ?? ''; if (!t.ask) t.at = i.ts } }
     for (const t of turns.slice(-8)) add(t.at, `Session "${f.title}"${t.ask ? ` was asked: ${cut(t.ask, 300)}` : ''}${t.answer ? ` | It said: ${cut(t.answer, 600)}` : ''}`)
   }

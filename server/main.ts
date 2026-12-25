@@ -17,6 +17,7 @@ import * as term from './term.ts'
 import * as stats from './stats.ts'
 import * as attention from './attention.ts'
 import * as journal from './journal.ts'
+import * as branches from './branches.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
 
 const { Problem } = T
@@ -69,7 +70,10 @@ on('POST', '/api/threads/:id/stop', c => T.thread(c.p[0]).stop())
 on('POST', '/api/threads/:id/close', c => T.thread(c.p[0]).close())
 on('POST', '/api/threads/:id/configure', c => T.thread(c.p[0]).configure(c.body))
 on('POST', '/api/threads/:id/asks/:id', c => T.thread(c.p[0]).answer(c.p[1], c.body))
-on('POST', '/api/threads/:id/fork', async c => ({ id: await T.fork(c.p[0], c.body.upTo) }))
+on('POST', '/api/threads/:id/fork', async c => ({ id: await branches.fork(c.p[0], c.body.upTo) }))
+on('POST', '/api/threads/:id/side', async c => ({ id: await branches.side(c.p[0], String(c.body.text ?? ''), c.body.images ?? [], c.body.upTo) }))
+on('POST', '/api/threads/:id/back', c => branches.bringBack(c.p[0], c.body.how === 'summary' ? 'summary' : 'answer'))
+on('POST', '/api/threads/:id/discard', c => branches.discard(c.p[0]))
 on('POST', '/api/threads/:id/takeover', c => T.takeOver(c.p[0]))
 on('POST', '/api/threads/:id/rename', c => T.rename(c.p[0], String(c.body.title ?? '')))
 on('POST', '/api/threads/:id/mark', c => T.mark(c.p[0], Object.fromEntries(['pinned', 'archived', 'unread'].filter(k => typeof c.body[k] === 'boolean').map(k => [k, c.body[k]]))))

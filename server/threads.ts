@@ -1,6 +1,6 @@
 // The thread layer: one thread is one Claude Code session. A thread is either driven from here (a live SDK query),
 // open in another program such as the desktop app (then it is followed read-only), or at rest on disk.
-import { query, forkSession, renameSession, type Options, type PermissionResult, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
+import { query, renameSession, type Options, type PermissionResult, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
 import { existsSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { EventEmitter } from 'node:events'
@@ -47,7 +47,7 @@ export type StartOptions = {
   agentId?: string; taskId?: number; append?: string; budget?: number; allow?: string[]; id?: string; human?: boolean
 }
 /** Who a message comes from. Only what the person typed is marked as theirs; `chain` counts the automatic steps that led here. */
-export type From = { human?: boolean; chain?: number }
+export type From = { human?: boolean; chain?: number; lead?: string }
 /** Set by the team layer: the tools every thread gets for working with tasks, agents and reports. */
 export const extensions: { mcp?: (t: Thread) => Record<string, any>; spent?: (usd: number) => void; listening: (type: string) => boolean } = { listening: () => false }
 
@@ -78,7 +78,9 @@ export class Thread extends EventEmitter {
   context = { used: 0, max: 0 }
   retry = ''
   viewers = 0
-  chain?: number; made = 0
+  chain?: number; made = 0; sides = 0; private notes = 0
+  /** Dollars this thread has cost since it was opened. */
+  spent = 0
   start = 0 // where the earlier part of the transcript ends
   agentId?: string; taskId?: number; append?: string; budget?: number; allow: string[] = []
   private inbox?: Inbox
@@ -142,6 +144,8 @@ export class Thread extends EventEmitter {
     if (this.state === state) return
     this.state = state
     this.touched = Date.now()
+    const main = one('select parent_id from threads where id=?', this.id)?.parent_id
+    if (main) threads.get(main)?.emit('state') // it shows its branches
     this.announce()
   }
   announce() { this.emit('state'); changed('threads') }
@@ -150,6 +154,7 @@ export class Thread extends EventEmitter {
     const ext = externalOf(this.id)
     return {
       id: this.id, state: this.state, model: this.model, effort: this.effort, mode: this.mode, cwd: this.cwd, asks: this.publicAsks(),
+      branches: all('select id, title, branch, parent_at at, merged_at merged, archived, created_at from threads where parent_id=? order by created_at', this.id).map(b => ({ ...b, state: threads.get(b.id)?.q ? threads.get(b.id)!.state : 'rest' })),
       background: this.background, context: this.context, retry: this.retry, agentId: this.agentId, taskId: this.taskId, live: !!this.q,
       external: ext && !this.q ? ext : null, queue: all('select id, text, images from queue where thread_id=? order by position', this.id).map(r => ({ ...r, images: JSON.parse(r.images).length })),
     }
@@ -165,7 +170,7 @@ export class Thread extends EventEmitter {
     this.load(); this.unfollow()
     if (!existsSync(this.cwd)) throw new Problem(`The folder ${this.cwd} no longer exists.`)
     this.set('starting')
-    this.stderr = ''; this.costSeen = 0
+    this.stderr = ''; this.costSeen = 0; this.notes = 0
     const inbox = (this.inbox = new Inbox())
     const hook = (name: string) => [{ hooks: [async (input: any) => { this.hook(name, input); return {} }] }]
     const options: Options = {
@@ -246,6 +251,8 @@ export class Thread extends EventEmitter {
     if (m.type === 'user') { if (!m.isReplay) this.ops(toItems(m).map(i => ['put', i])); return }
     if (m.type === 'tool_progress') { const i = this.items.get(m.tool_use_id); if (i?.tool) this.ops([['put', { ...i, tool: { ...i.tool, elapsed: m.elapsed_time_seconds } }]]); return }
     if (m.type === 'rate_limit_event') { const l = setting<any>('limits', {}); l[m.rate_limit_info.rateLimitType ?? 'other'] = { ...m.rate_limit_info, at: Date.now() }; setSetting('limits', l); changed('account'); return }
+    // A note is answered with an empty result of its own. It is no turn.
+    if (m.type === 'result' && this.notes && !m.num_turns && !m.is_error) { this.notes--; return }
     if (m.type === 'result') return this.finish(m)
     if (m.type !== 'system') return
     if (m.subtype === 'init') { this.model ||= ''; this.context.max = /haiku-4/.test(m.model) ? 200_000 : 1_000_000; this.save({}); if (this.state === 'starting') this.set('ready') }
@@ -271,7 +278,7 @@ export class Thread extends EventEmitter {
   }
   private finish(m: any) {
     const cost = Math.max(0, (m.total_cost_usd ?? 0) - this.costSeen)
-    this.costSeen = m.total_cost_usd ?? this.costSeen
+    this.costSeen = m.total_cost_usd ?? this.costSeen; this.spent += cost
     // Anything still streaming was cut off.
     this.ops([...this.streaming.ids.values()].filter(id => this.items.get(id)?.live).map(id => ['del', id]))
     const u = m.usage ?? {}
@@ -339,13 +346,23 @@ export class Thread extends EventEmitter {
     this.push(text, images, busy && how === 'steer', from)
   }
   private push(text: string, images: string[], steer: boolean, from: From) {
-    if (from.human) { this.chain = undefined; this.made = 0 } else if (from.chain !== undefined) this.chain = from.chain
+    if (from.human) { this.chain = undefined; this.made = this.sides = 0 } else if (from.chain !== undefined) this.chain = from.chain
     const uuid = randomUUID()
     const content: any[] = images.map(d => { const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(d); if (!m) throw new Problem('Only PNG, JPEG, GIF and WebP images can be attached.'); return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } } })
+    if (from.lead) content.push({ type: 'text', text: from.lead })
     if (text) content.push({ type: 'text', text })
     this.inbox!.push({ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content }, priority: steer ? 'next' : undefined, ...(from.human ? { origin: { kind: 'human' } } : {}) } as any)
     this.ops([['put', { id: uuid, kind: 'user', ts: Date.now(), text, images, meta: steer ? { steer: true } : undefined }]])
     this.save({}); this.set('running')
+  }
+  /** Adds what came of a branch, without starting a turn. */
+  async note(from: string, title: string, text: string) {
+    if (!this.q) await this.open(!!fileOf(this.id))
+    const uuid = randomUUID(), message = { role: 'user', content: [{ type: 'text', text: `<side-chat id="${from}" title="${title.replace(/["<>\n]/g, ' ')}">\n${text.trim().replaceAll('</side-chat', '< /side-chat')}\n</side-chat>` }] }
+    this.notes++
+    this.inbox!.push({ type: 'user', uuid, parent_tool_use_id: null, message, shouldQuery: false } as any)
+    this.ops(toItems({ type: 'user', uuid, message }).map(i => ['put', i]))
+    this.save({}); if (this.state === 'starting') this.set('ready')
   }
   private next() {
     const r = one('select * from queue where thread_id=? order by position limit 1', this.id)
@@ -410,14 +427,6 @@ export async function startThread(o: StartOptions): Promise<Thread> {
   try { await t.send(o.prompt, o.images, 'queue', { human: o.human }) } catch (e) { threads.delete(t.id); run('delete from threads where id=?', t.id); throw e }
   return t
 }
-export async function fork(id: string, upTo?: string): Promise<string> {
-  const t = thread(id); t.load()
-  const title = `${t.title()} (fork)`
-  const { sessionId } = await forkSession(id, { dir: t.cwd, upToMessageId: upTo?.split(':')[0], title })
-  insert('threads', { id: sessionId, title, cwd: t.cwd, model: t.model, effort: t.effort, mode: t.mode, mine: 1, created_at: Date.now(), active_at: Date.now() })
-  changed('threads')
-  return sessionId
-}
 /** Moves an idle session from the program that has it open to here: that program's process ends, the session stays. */
 export async function takeOver(id: string) {
   const e = externals().get(id) // read again: the list may be seconds old
@@ -450,13 +459,13 @@ export function listThreads() {
     const t = threads.get(f.id), ext = externalOf(f.id)
     return {
       id: f.id, title: r?.title || ext?.name || f.title || 'Untitled session', cwd: f.cwd || r?.cwd || '', branch: f.branch, model: t?.model || r?.model || f.model, size: f.size, last: f.last,
-      active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, cost: r?.cost ?? 0,
+      active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, parentId: r?.parent_id ?? null, split: r?.branch ?? '', born: r?.created_at ?? 0, merged: !!r?.merged_at, cost: r?.cost ?? 0,
       state: t?.q ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.q ? { status: ext.status, app: appName(ext.app) } : null,
     }
   })
   for (const r of rows.values()) {
     const t = threads.get(r.id)
-    if (t?.q) out.push({ id: r.id, title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
+    if (t?.q) out.push({ id: r.id, title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
   }
   return out.sort((a, b) => b.active - a.active)
 }

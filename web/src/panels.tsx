@@ -6,18 +6,20 @@ import { Button, Dialog, Empty, Loading, Tabs, useAgents } from './ui.tsx'
 import { Diff, parseDiff } from './content.tsx'
 import { stepsOf } from './tools.tsx'
 import { Tree } from './tree.tsx'
+import { BranchTree } from './branches.tsx'
 import type { Terminal as X } from '@xterm/xterm'
 const Editor = lazy(() => import('./editor.tsx'))
 
-export type Panel = 'steps' | 'changes' | 'files' | 'terminal' | 'about'
+export type Panel = 'steps' | 'branches' | 'changes' | 'files' | 'terminal' | 'about'
 export function Side({ id, view, items, panel, onPanel, onAsk }: { id: string; view: View; items: Item[]; panel: Panel; onPanel: (p?: Panel) => void; onAsk: (text: string) => void }) {
   const [width, setWidth] = useLocal('side', 430), steps = useMemo(() => stepsOf(items), [items]), open = steps.filter(s => s.status !== 'completed').length
   return <aside className="side" style={{ '--side': `${width}px` } as any} aria-label="Session details">
     <div className="grip" onPointerDown={e => { const x = e.clientX, w = width; const move = (m: PointerEvent) => setWidth(Math.min(innerWidth * 0.62, Math.max(300, w + x - m.clientX))), up = () => { removeEventListener('pointermove', move); removeEventListener('pointerup', up) }; addEventListener('pointermove', move); addEventListener('pointerup', up); e.preventDefault() }} />
-    <header><div className="grow"><Tabs value={panel} onChange={onPanel} tabs={[['steps', 'Steps', L.ListChecks, open + view.background.length || undefined], ['changes', 'Changes', L.GitCompare], ['files', 'Files', L.FolderTree], ['terminal', 'Terminal', L.SquareTerminal], ['about', 'Details', L.Info]]} /></div><Button small kind="quiet" icon={L.X} title="Close panel" onClick={() => onPanel(undefined)} /></header>
+    <header><div className="grow"><Tabs value={panel} onChange={onPanel} tabs={[['steps', 'Steps', L.ListChecks, open + view.background.length || undefined], ['branches', 'Branches', L.GitFork, view.branches.filter(b => !b.archived).length || undefined], ['changes', 'Changes', L.GitCompare], ['files', 'Files', L.FolderTree], ['terminal', 'Terminal', L.SquareTerminal], ['about', 'Details', L.Info]]} /></div><Button small kind="quiet" icon={L.X} title="Close panel" onClick={() => onPanel(undefined)} /></header>
     {panel === 'steps' && <div className="scroll">{!steps.length && !view.background.length ? <Empty icon={L.ListChecks} title="No steps yet">When Claude breaks work into steps, or runs something in the background, you can follow it here.</Empty> : null}
       {steps.length > 0 && <><div className="bar" style={{ margin: '2px 0 12px' }}><i style={{ width: `${100 * (steps.length - open) / steps.length}%`, background: 'var(--good-mark)' }} /></div><ul className="todo">{steps.map(s => <li key={s.id} className={s.status === 'completed' ? 'done' : s.status}>{s.status === 'completed' ? <L.CircleCheck size={16} /> : s.status === 'in_progress' ? <L.CirclePlay size={16} /> : <L.Circle size={16} />}<span>{s.text}</span></li>)}</ul></>}
       {view.background.length > 0 && <div className="sec"><header><h2>Running in the background</h2></header><ul className="todo">{view.background.map(b => <li key={b.id}><L.LoaderCircle size={16} className="spin" /><span className="grow">{b.label}</span><Button small kind="quiet" onClick={() => attempt(() => api('POST', `/api/threads/${id}/background/${b.id}/stop`), 'Stopped')}>Stop</Button></li>)}</ul></div>}</div>}
+    {panel === 'branches' && <BranchTree id={id} />}
     {panel === 'changes' && <Changes cwd={view.cwd} onAsk={onAsk} />}
     {panel === 'files' && <SideFiles cwd={view.cwd} />}
     {panel === 'terminal' && <Terminals cwd={view.cwd} />}

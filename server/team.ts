@@ -21,6 +21,7 @@ const tag = (id: number) => `T-${id}`
 // ---------------------------------------------------------------- agents
 /** Tools that go with a duty, added by the module that knows the duty. */
 export const toolsFor: ((t: Thread) => any[])[] = []
+export const toolsForAll: ((t: Thread) => any[])[] = []
 const AGENT_FIELDS = ['name', 'role', 'duty', 'goal', 'instructions', 'icon', 'color', 'cwd', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
 const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
 export const agents = () => all('select * from agents where archived=0 order by created_at').map(agentOut)
@@ -145,6 +146,7 @@ function standing(a: any) {
     `## How work moves
 - Each task you get is a complete assignment. Work on it until it meets its acceptance criteria, or you are certain you cannot.
 - Use the crew tools: file_report for a result a person will read, create_task to hand work to another agent or to propose follow-up work, record_metric for a number worth tracking.
+- Use side_chat for detours whose steps do not matter later: lookups, trial and error, logs, deployments. It keeps your own conversation short.
 - If only the person can decide something, ask with AskUserQuestion. They may take a while to answer.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
   ].filter(Boolean).join('\n\n')
@@ -297,7 +299,7 @@ function crewTools(t: Thread) {
   /** May the agent do things without asking that the caller may not? Then handing it work needs the person. */
   const outranks = (a: any) => RANK[a.mode] > RANK[t.mode] || a.allow.some((r: string) => !t.allow.includes(r))
   const guard = <A,>(f: (a: A) => unknown) => async (a: A) => { try { return ok(await f(a)) } catch (e) { return no(e) } }
-  const base = [
+  const base: any[] = [
     tool('team_overview', 'Lists the agents with their roles and goals, and how much open work each has.', {}, guard(() => ({ mission: setting('mission', ''), agents: agents().map(a => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, reports_to: a.reports_to, enabled: a.enabled, open_tasks: one(`select count(*) n from tasks where agent_id=? and status in ('ready','running')`, a.id)?.n })) }))),
     tool('list_tasks', 'Lists tasks on the board.', { status: z.enum(STATUSES).optional(), agent: z.string().optional().describe('Agent name or id') }, guard(a => tasks(`t.kind='task' and (? is null or t.status=?) and (? is null or t.agent_id=?)`, a.status ?? null, a.status ?? null, findAgent(a.agent)?.id ?? null, findAgent(a.agent)?.id ?? null).slice(0, 100).map(brief))),
     tool('get_task', 'Reads one task in full, with its comments and runs.', { task: taskId }, guard(a => { const p = taskPage(num(a.task)); return { ...brief(p), brief: p.brief, acceptance: p.acceptance, comments: p.commentList.map((c: any) => `${c.author}: ${c.body}`), runs: p.runList.map((r: any) => ({ outcome: r.outcome, summary: r.summary, verdict: r.verdict, score: r.score })), reports: p.reportList } })),
@@ -325,6 +327,7 @@ function crewTools(t: Thread) {
       changed('reports'); return `Filed as report ${id}.`
     })),
   ]
+  base.push(...toolsForAll.flatMap(f => f(t)))
   if (!t.agentId) return base
   return [...base, ...toolsFor.flatMap(f => f(t)),
     tool('record_metric', 'Records a number that shows how you are doing against your goal, so it can be followed over time.', { name: z.string(), value: z.number(), unit: z.string().optional() }, guard(a => { insert('metrics', { agent_id: t.agentId, task_id: t.taskId, name: a.name, value: a.value, unit: a.unit ?? '', at: Date.now() }); changed('runs'); return 'Recorded.' })),

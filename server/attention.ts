@@ -25,13 +25,15 @@ export function taskMoved(t: any): boolean {
 }
 
 type Item = { key: string; level: 'decide' | 'read'; kind: string; priority: number; title: string; line: string; since: number; agent: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; unread: boolean; link: string }
+/** A side chat opens beside the conversation it belongs to. */
+const main = (id: string) => { const r = one(`select parent_id from threads where id=? and branch='side'`, id); return r?.parent_id ? `/threads/${r.parent_id}?with=${id}` : `/threads/${id}` }
 export function queue() {
   const items: Item[] = [], agents = new Map(all('select id, name from agents').map(a => [a.id, a.name]))
   const holds = (id: number) => all(`select depends from tasks where status in ('ready','inbox')`).filter(t => (JSON.parse(t.depends) as number[]).includes(id)).length
   for (const a of pendingAsks()) {
     const t = thread(a.thread), task = t.taskId && t.agentId ? one('select id, title, priority from tasks where id=?', t.taskId) : undefined
     const line = a.kind === 'question' ? a.input.questions?.[0]?.question ?? 'A question' : a.kind === 'plan' ? 'A plan to approve' : a.title || `Wants to use ${a.tool}${a.input?.command ? `: ${a.input.command}` : a.input?.file_path ? `: ${a.input.file_path}` : ''}`
-    items.push({ key: `ask:${a.id}`, level: 'decide', kind: a.kind, priority: task?.priority ?? 2, title: task ? task.title : t.title(), line: String(line).slice(0, 240), since: a.at, agent: t.agentId ?? null, task: task?.id ?? null, thread: a.thread, report: null, ask: a, holds: task ? holds(task.id) : 0, unread: true, link: `/threads/${a.thread}` })
+    items.push({ key: `ask:${a.id}`, level: 'decide', kind: a.kind, priority: task?.priority ?? 2, title: task ? task.title : t.title(), line: String(line).slice(0, 240), since: a.at, agent: t.agentId ?? null, task: task?.id ?? null, thread: a.thread, report: null, ask: a, holds: task ? holds(task.id) : 0, unread: true, link: main(a.thread) })
   }
   for (const t of all(`select t.*, r.summary, r.thread_id, r.error from tasks t left join runs r on r.id=(select max(id) from runs where task_id=t.id) where t.status in ('review','blocked') or (t.unread=1 and t.status='done')`)) {
     const decide = t.status !== 'done' && !!one('select 1 from waits where key=? and ended_at is null', `task:${t.id}`)
