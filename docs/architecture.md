@@ -46,7 +46,7 @@ Tasks of one agent may meet in one folder. Agents are told so; with "Own worktre
 
 ## What keeps the loop from running away
 
-Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once. What runs may still spend is counted as spent before another starts; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you.
+Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you. What a run under way may still spend counts as spent before another starts.
 
 ## Sessions that another program has open
 
