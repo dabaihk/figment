@@ -1,17 +1,19 @@
 // Faces: the pictures that come with the site, the captain's own, and the mood read from the work.
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { boot, check, failures } from './harness.ts'
-const s = await boot(18880), { api, until, work, base, dir } = s
+const home = mkdtempSync(join(tmpdir(), 'lonevoyager-faces-'))
+let s = await boot(18880, home); const first = s, { api, until, work, base, dir } = first
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 const svg = (t: string) => `data:image/svg+xml;base64,${Buffer.from(t).toString('base64')}`
-const get = (path: string) => fetch(base + path, { headers: { cookie: `lonevoyager_local=${s.cookie}` } })
+const get = (path: string) => fetch(base + path, { headers: { cookie: `lonevoyager_local=${first.cookie}` } })
 const refused = (f: Promise<any>) => f.then(() => 0, e => e.status as number)
 try {
   const all = await api('GET', '/api/avatars')
   check('the site brings people in every mood', all.length >= 5 && all.every((f: any) => Object.keys(f.moods).length === 7 && f.trait && f.shipped), all.map((f: any) => [f.id, Object.keys(f.moods).length]))
-  const r = await get(all[0].moods.happy); check('a picture is served, and may run nothing', r.status === 200 && r.headers.get('content-type') === 'image/svg+xml' && /default-src 'none'.*sandbox/.test(r.headers.get('content-security-policy')!))
+  const r = await get(all[0].moods.happy); check('a picture is served, and may run nothing', r.status === 200 && r.headers.get('content-type') === 'image/webp' && /default-src 'none'.*sandbox/.test(r.headers.get('content-security-policy')!))
   check('pictures need a way in too', (await fetch(base + all[0].moods.calm)).status === 403)
   // replace one, and put it back
   const id = all[0].id, own = join(dir, 'data-avatars', id)
@@ -42,5 +44,15 @@ try {
   await api('PUT', `/api/agents/${c.id}`, { enabled: false }); check('asleep when off duty', (await mood(c)).mood === 'asleep')
   await api('DELETE', '/api/avatars/zoe-ray'); check('whoever wore a deleted face shows an icon', (await api('GET', '/api/agents')).every((x: any) => x.face === ''))
   db.close()
-} catch (e: any) { check(`the test ran to its end (${e.message})`, false) } finally { await s.stop() }
+  // a new name is carried through, and a crew from an earlier version moves over once
+  for (const x of await api('GET', '/api/agents')) await api('PUT', `/api/agents/${x.id}`, { archived: 1, enabled: 0 })
+  const ada = await mk('Ada', { face: 'elena' }), bram = await mk('Bram', { face: 'juno', reports_to: ada.id }), zed = await mk('Zed', { face: 'noor' }), kay = await mk('Kay', { face: 'celia' }), nora = await mk('Nora', { face: '' }), tim = await mk('Tim', { face: '' })
+  const t = await api('POST', '/api/tasks', { title: 'Old one', brief: 'x', acceptance: 'x' }); await api('POST', '/api/triggers', { name: "Ada's check-in", kind: 'event', spec: { type: 'run.failed' }, filter: { agent_name: 'Ada' }, agent_id: bram.id, action: { type: 'checkin' }, enabled: false })
+  await s.stop(); const old = new DatabaseSync(join(dir, 'data/lonevoyager.db')); old.prepare('insert into comments(task_id, author, body, created_at) values(?,?,?,?)').run(t.id, 'Ada', 'Mine', Date.now()); old.exec(`update tasks set created_by='Ada' where id=${t.id}; update settings set value='true' where key='faces_given'`); old.close()
+  s = await boot(18880, home); const now = new Map<string, any>((await s.api('GET', '/api/agents')).map((x: any) => [x.id, x])), is = (x: any) => `${now.get(x.id).name}:${now.get(x.id).face}`
+  check('names that came with the site follow the new faces', [ada, bram, nora].map(is).join() === 'Elena:elena,Yuna:yuna,Celia:celia', [ada, bram, nora].map(is))
+  check('names somebody chose stay, with a face that exists and is free', is(zed).startsWith('Zed:') && is(kay).startsWith('Kay:') && is(tim) === 'Tim:' && new Set([...now.values()].map(x => x.face)).size === 6 && ![is(zed), is(kay)].some(x => /:$|noor|celia/.test(x)), [zed, kay, tim].map(is))
+  const page = await s.api('GET', `/api/tasks/${t.id}`), rule = (await s.api('GET', '/api/triggers'))[0]; check('what they wrote and the rules about them follow', page.created_by === 'Elena' && page.commentList[0].author === 'Elena' && rule.name === "Elena's check-in" && rule.filter.agent_name === 'Elena', [page.created_by, page.commentList, rule.name, rule.filter])
+  await s.api('PUT', `/api/agents/${ada.id}`, { name: 'Ada', face: 'lila' }); await s.stop(); s = await boot(18880, home); const again2 = (await s.api('GET', '/api/agents')).find((x: any) => x.id === ada.id); check('it happens once: a later choice stays', again2.name === 'Ada' && again2.face === 'lila' && (await s.api('GET', `/api/tasks/${t.id}`)).created_by === 'Ada')
+} catch (e: any) { check(`the test ran to its end (${e.message})`, false) } finally { await s.stop(); rmSync(home, { recursive: true, force: true }) }
 process.exit(failures ? 1 : 0)

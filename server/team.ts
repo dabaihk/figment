@@ -27,6 +27,14 @@ const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter(k => o[k
 export const agents = () => all('select * from agents where archived=0 order by created_at').map(agentOut)
 const agentOut = (a: any) => ({ ...a, allow: JSON.parse(a.allow), enabled: !!a.enabled, worktree: !!a.worktree })
 export const agentById = (id: string) => { const a = one('select * from agents where id=?', id); if (!a) throw new Problem('That agent does not exist.', 404); return agentOut(a) }
+/** Comments, reviews, hand-offs and filters keep an agent by name, so a new name goes into them too. */
+export function carryName(from: string, to: string) {
+  if (['you', 'a session', 'lonevoyager'].includes(from) || one('select 1 from agents where name=? and archived=0', from)) return
+  for (const [table, column] of [['tasks', 'created_by'], ['comments', 'author'], ['runs', 'reviewed_by']]) run(`update ${table} set ${column}=? where ${column}=?`, to, from)
+  run(`update triggers set name=? where name=?`, `${to}'s check-in`, `${from}'s check-in`)
+  for (const t of all(`select id, filter from triggers where filter<>'{}'`)) { const f = JSON.parse(t.filter); if (String(f.agent_name ?? '').toLowerCase() === from.toLowerCase()) run('update triggers set filter=? where id=?', JSON.stringify({ ...f, agent_name: to }), t.id) }
+  changed('tasks', 'runs', 'triggers')
+}
 export function saveAgent(id: string | undefined, body: any) {
   const p: any = pick(body, AGENT_FIELDS)
   if (!id || p.name !== undefined) { if (!String(p.name ?? '').trim()) throw new Problem('Give the agent a name.') }
@@ -43,7 +51,7 @@ export function saveAgent(id: string | undefined, body: any) {
   if (p.reports_to) { for (let up = p.reports_to, n = 0; up; up = one('select reports_to from agents where id=?', up)?.reports_to) if (up === id || ++n > 20) throw new Problem('An agent cannot report to itself, directly or through others.') }
   if (p.reports_to === '') p.reports_to = null
   const now = Date.now()
-  if (id) { agentById(id); update('agents', 'id', id, { ...p, updated_at: now }) }
+  if (id) { const before = agentById(id); update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name) }
   else { id = randomUUID().slice(0, 8); insert('agents', { id, ...p, created_at: now, updated_at: now }) }
   changed('agents'); void dispatch()
   return agentById(id)

@@ -4,8 +4,8 @@ export async function seeded(port: number) {
   const s = await boot(port), { api, until, work } = s
   await api('PUT', '/api/settings', { mission: 'Keep the research site healthy and moving, and bring only real decisions to the person.' })
   const mk = (b: any) => api('POST', '/api/agents', { cwd: work, max_parallel: 1, run_budget: 5, day_budget: 25, ...b })
-  const ada = await mk({ name: 'Ada', face: 'elena', role: 'First officer', icon: 'compass', color: 0, goal: 'Turn the mission into finished work with few interruptions.', review: 'none', max_parallel: 2 })
-  const bram = await mk({ name: 'June', face: 'juno', role: 'Engineer', icon: 'hammer', color: 1, goal: 'Ship small, tested changes.', review: 'lead', reports_to: ada.id })
+  const ada = await mk({ name: 'Elena', face: 'elena', role: 'First officer', icon: 'compass', color: 0, goal: 'Turn the mission into finished work with few interruptions.', review: 'none', max_parallel: 2 })
+  const bram = await mk({ name: 'Yuna', face: 'yuna', role: 'Engineer', icon: 'hammer', color: 1, goal: 'Ship small, tested changes.', review: 'lead', reports_to: ada.id })
   const otis = await mk({ name: 'Freya', face: 'freya', role: 'Operations', icon: 'radar', color: 2, goal: 'Problems are noticed before the person notices them.', review: 'none', reports_to: ada.id })
   const vera = await mk({ name: 'Vera', face: 'vera', role: 'Tactical officer', icon: 'shield', color: 6, goal: 'No serious bug gets past review.', review: 'human', reports_to: bram.id })
   const nora = await mk({ name: 'Mei', face: 'mei', role: 'Communications', icon: 'megaphone', color: 3, goal: 'You know what matters in two minutes.', review: 'human' })

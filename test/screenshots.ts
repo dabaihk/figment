@@ -5,7 +5,7 @@ const { chromium } = await import('playwright-core')
 const out = `${import.meta.dirname}/../docs/images`; mkdirSync(out, { recursive: true })
 const s = await seeded(18870), b = await chromium.launch()
 try {
-  const cwd = s.work, k = await s.api('POST', '/api/agents', { name: 'Nora', face: 'noor', role: 'Log keeper', duty: 'journal', icon: 'book', color: 4, mode: 'dontAsk', review: 'none', cwd })
+  const cwd = s.work, k = await s.api('POST', '/api/agents', { name: 'Celia', face: 'celia', role: 'Log keeper', duty: 'journal', icon: 'book', color: 4, mode: 'dontAsk', review: 'none', cwd })
   await s.api('POST', '/api/triggers', { name: 'Keep the log', kind: 'cron', spec: { cron: '30 8-23/3 * * *' }, agent_id: k.id, action: { type: 'journal' } })
   await s.api('POST', '/api/journal/write'); await s.until('log', async () => { const b = await s.api('GET', '/api/briefing'); return b.recap && !b.writing })
   const shot = async (name: string, path: string, o: { dark?: boolean; w?: number; h?: number; wait?: string } = {}) => {

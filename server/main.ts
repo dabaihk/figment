@@ -241,7 +241,7 @@ function connect(ws: WebSocket) {
   ws.on('close', () => { clearInterval(beat); for (const f of [...watching.values(), ...terms.values()]) f() })
 }
 
-faces.handOut(); attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
+faces.castCrew(); attention.startAttention(); T.watchSessions(); team.startTeam(); trig.startTriggers()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Lone Voyager on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)

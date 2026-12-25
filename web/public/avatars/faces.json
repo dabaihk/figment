@@ -2,46 +2,36 @@
   {
     "id": "elena",
     "name": "Elena",
-    "trait": "Calm under fire. Decides, then backs you up."
+    "trait": "She can turn a roomful of opinions into a plan by lunch."
   },
   {
-    "id": "juno",
-    "name": "Juno",
-    "trait": "Radiant and quick. Fixes it before you ask."
-  },
-  {
-    "id": "mei",
-    "name": "Mei",
-    "trait": "Curious to the bone. Asks one more question."
-  },
-  {
-    "id": "freya",
-    "name": "Freya",
-    "trait": "Bold, bright, never misses a signal."
-  },
-  {
-    "id": "noor",
-    "name": "Noor",
-    "trait": "Quiet, exact, remembers everything."
+    "id": "yuna",
+    "name": "Yuna",
+    "trait": "She’ll spend an hour getting the last two pixels right."
   },
   {
     "id": "vera",
     "name": "Vera",
-    "trait": "Sharp eyes. Finds the crack before it breaks."
+    "trait": "She can dismantle a bad idea with one raised eyebrow."
   },
   {
-    "id": "bruno",
-    "name": "Bruno",
-    "trait": "Gruff, patient, fixes it properly."
+    "id": "freya",
+    "name": "Freya",
+    "trait": "She’s halfway up the ladder before you finish asking."
   },
   {
-    "id": "otto",
-    "name": "Otto",
-    "trait": "Has seen every failure once. Misses nothing."
+    "id": "mei",
+    "name": "Mei",
+    "trait": "She spots the missing decimal before the coffee is ready."
   },
   {
-    "id": "pip",
-    "name": "Pip",
-    "trait": "Cheerful, quick, writes everything down."
+    "id": "celia",
+    "name": "Celia",
+    "trait": "She knows when to offer advice and when to pour tea."
+  },
+  {
+    "id": "lila",
+    "name": "Lila",
+    "trait": "She sketches her best ideas on the backs of receipts."
   }
 ]

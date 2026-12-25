@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto'
 import { config } from './config.ts'
 import { all, one, run, setSetting, setting } from './db.ts'
 import { changed } from './bus.ts'
+import { carryName } from './team.ts'
 import { liveThreads, pendingAsks, Problem, thread } from './threads.ts'
 
 export const MOODS = ['calm', 'working', 'bored', 'confused', 'happy', 'worried', 'asleep'] as const
@@ -80,11 +81,23 @@ export function dropFace(id: string) {
 }
 /** A face nobody wears yet, if there is one. */
 export const freeFace = () => { const worn = new Set(all('select face from agents where archived=0').map(a => a.face)); return faces().find(f => !worn.has(f.id))?.id ?? '' }
-/** Once: agents from before there were faces get one each. */
-export function handOut() {
-  if (setting('faces_given', false) || !crew().length) return
-  for (const a of all(`select id from agents where archived=0 and face='' order by created_at`)) run('update agents set face=? where id=?', freeFace(), a.id)
-  setSetting('faces_given', true)
+/** Names that earlier versions gave new agents, and who holds that post now. */
+const BEFORE: Record<string, string> = { Ada: 'elena', Bram: 'yuna', June: 'yuna', Vera: 'vera', Otis: 'freya', Freya: 'freya', Remy: 'mei', Mei: 'mei', Nora: 'celia' }
+const CAST = 2
+/** Once per cast: every agent gets a face that exists. One whose name came with the site also gets the name that goes with the face; a name somebody chose stays. */
+export function castCrew() {
+  const had = setting<number | boolean>('faces_given', false); if (had === CAST || !crew().length) return
+  const list = all('select id, name, face from agents where archived=0 order by created_at'), byId = new Map(faces().map(f => [f.id, f])), taken = new Set<string>(), wear = (id: string, face: string) => run('update agents set face=? where id=?', face, id)
+  const posted = list.filter(a => { const f = BEFORE[a.name]; if (!f || taken.has(f)) return false; taken.add(f); wear(a.id, f); return true })
+  const rest = list.filter(a => !posted.includes(a) && (a.face ? !byId.has(a.face) || taken.has(a.face) : !had))
+  for (const a of rest) wear(a.id, '')
+  for (const a of rest) wear(a.id, freeFace())
+  for (const a of list.filter(a => BEFORE[a.name])) {
+    const name = byId.get(one('select face from agents where id=?', a.id)!.face)?.name
+    if (!name || name === a.name || one('select 1 from agents where name=? and archived=0 and id<>?', name, a.id)) continue
+    run('update agents set name=? where id=?', name, a.id); carryName(a.name, name); console.log(`${a.name} is now ${name}`)
+  }
+  setSetting('faces_given', CAST)
 }
 
 // ---------------------------------------------------------------- how they feel
