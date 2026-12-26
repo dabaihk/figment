@@ -23,6 +23,8 @@ The running copy belongs to root and lies outside the folders agents work in, so
 
 Put `ANTHROPIC_API_KEY` into the settings file, or sign in with a Claude Console account from the page itself.
 
+The key is billed per token, so it is used only where there is no login. As soon as Claude is signed in, new sessions use the login and the key is ignored; Settings says which of the two is in use. Only Claude sessions and the correction of dictation get the key. Terminals, git and other programs never see it. A session that finds a key somewhere else, such as in the settings of its folder, although there is a login, is stopped with an error.
+
 ## Projects
 
 One installation is one fixed copy of Figment that works on any number of projects. A project is a folder with its own crew, mission, board, standing orders, reports and log. Settings, sign-in, session slots and the daily limit are shared.

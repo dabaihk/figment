@@ -5,7 +5,8 @@ import { extname, join, normalize } from 'node:path'
 import { cpus, loadavg, totalmem, hostname, userInfo } from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { childEnv, config } from './config.ts'
+import { config } from './config.ts'
+import { login } from './login.ts'
 import { all, one, run, setSetting, setting } from './db.ts'
 import { bus, changed } from './bus.ts'
 import * as auth from './auth.ts'
@@ -36,25 +37,17 @@ import * as quartermaster from './quartermaster.ts'
 import { guide } from './guide.ts'
 import { nodeTypes } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
-import { subagent, readBack, fileOf, Items } from './transcripts.ts'
+import { isBackend } from './drivers/index.ts'
+import { Items, type Op } from './drivers/driver.ts'
 
 const { Problem } = T
-const claude = config.claudePath
 // With no way in configured, this is somebody trying it out: open it on this machine with a token for this run.
 const trial = !config.hostname && !config.localSha ? randomBytes(18).toString('base64url') : ''
 if (trial) config.localSha = createHash('sha256').update(trial).digest('hex')
 
 // ---------------------------------------------------------------- account
-let account: { at: number; value: any } = { at: 0, value: null }
-function readAccount(force = false): Promise<any> {
-  if (!force && Date.now() - account.at < 60_000) return Promise.resolve(account.value)
-  return new Promise(done => execFile(claude, ['auth', 'status'], { env: childEnv(), timeout: 20_000 }, (_e, out) => {
-    let v: any = {}
-    try { v = JSON.parse(out) } catch { /* older CLI */ }
-    account = { at: Date.now(), value: { signedIn: !!v.loggedIn, method: v.authMethod ?? 'none', email: v.email ?? null, plan: v.subscriptionType ?? null, ends: v.loginExpiresAt ?? null } }
-    done(account.value)
-  }))
-}
+/** The page asks often, and what it hears may be a minute old. */
+const readAccount = login
 
 // ---------------------------------------------------------------- routes
 type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who; /** The one the page is on. */ readonly project: string }
@@ -72,7 +65,7 @@ on('GET', '/api/state', async c => ({
   folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
 on('POST', '/api/account/check', () => readAccount(true).then(v => { changed('account'); return v }))
-on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${claude} auth login --console`))
+on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${config.claudePath} auth login --console`))
 on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
 on('PUT', '/api/captain', c => faces.saveCaptain(c.body))
@@ -84,13 +77,13 @@ on('DELETE', '/api/projects/:id', c => projects.closeProject(c.p[0]))
 
 on('GET', '/api/threads', c => T.listThreads(c.project))
 on('POST', '/api/threads', async c => { const t = await T.startThread({ ...pickStart(c.body), human: true, project: c.project, cwd: files.allowed(c.body.cwd || projects.projectById(c.project).folder) }); return { id: t.id } })
-const pickStart = (b: any) => ({ prompt: String(b.prompt ?? ''), images: b.images ?? [], model: b.model, effort: b.effort, mode: T.MODES.includes(b.mode) ? b.mode : 'default', title: b.title })
+const pickStart = (b: any) => ({ prompt: String(b.prompt ?? ''), images: b.images ?? [], model: b.model, effort: b.effort, mode: T.MODES.includes(b.mode) ? b.mode : 'default', title: b.title, backend: isBackend(b.backend) ? b.backend : undefined })
 on('GET', '/api/threads/:id/earlier', c => {
-  const file = fileOf(c.p[0]); if (!file) return { items: [], start: 0 }
-  const r = readBack(file, Number(c.q.get('before'))), items = new Items(); r.items.forEach(i => items.put(i))
+  const driver = T.driverFor(c.p[0]), file = driver.fileOf(c.p[0]); if (!file) return { items: [], start: 0 }
+  const r = driver.back(file, Number(c.q.get('before'))), items = new Items(); r.items.forEach(i => items.put(i))
   return { items: items.list, start: r.start }
 })
-on('GET', '/api/threads/:id/subagent/:id', c => subagent(c.p[0], c.p[1]))
+on('GET', '/api/threads/:id/subagent/:id', c => T.driverFor(c.p[0]).subagent(c.p[0], c.p[1]))
 on('POST', '/api/threads/:id/send', c => T.thread(c.p[0]).send(String(c.body.text ?? ''), c.body.images ?? [], c.body.how, { human: true }))
 on('POST', '/api/threads/:id/stop', c => T.thread(c.p[0]).stop())
 on('POST', '/api/threads/:id/close', c => T.thread(c.p[0]).close())
@@ -104,8 +97,8 @@ on('POST', '/api/threads/:id/discard', c => branches.discard(c.p[0]))
 on('POST', '/api/threads/:id/takeover', c => T.takeOver(c.p[0]))
 on('POST', '/api/threads/:id/rename', c => T.rename(c.p[0], String(c.body.title ?? '')))
 on('POST', '/api/threads/:id/mark', c => T.mark(c.p[0], Object.fromEntries(['pinned', 'archived', 'unread'].filter(k => typeof c.body[k] === 'boolean').map(k => [k, c.body[k]]))))
-on('POST', '/api/threads/:id/rewind', async c => { const t = T.thread(c.p[0]); if (!t.q) throw new Problem('Files can be rewound only while the session is running here.'); return t.q.rewindFiles(c.body.message, { dryRun: !!c.body.dry }) })
-on('POST', '/api/threads/:id/background/:id/stop', c => T.thread(c.p[0]).q?.stopTask(c.p[1]))
+on('POST', '/api/threads/:id/rewind', async c => { const t = T.thread(c.p[0]); if (!t.driver.can.rewind) throw new Problem('The program behind this session cannot put files back.'); if (!t.session) throw new Problem('Files can be rewound only while the session is running here.'); return t.session.rewind(c.body.message, !!c.body.dry) })
+on('POST', '/api/threads/:id/background/:id/stop', c => T.thread(c.p[0]).session?.stopJob(c.p[1]))
 on('POST', '/api/dictation', c => dictation.correct(c.project, String(c.body.text ?? ''), files.allowed(c.body.cwd || projects.projectById(c.project).folder)))
 on('GET', '/api/commands', c => T.commands(c.q.get('cwd') ?? ''))
 on('PUT', '/api/queue/:n', c => { run('update queue set text=? where id=?', String(c.body.text ?? ''), Number(c.p[0])); poke(c.body.thread) })
@@ -302,7 +295,7 @@ function connect(ws: WebSocket) {
       if (m.t === 'watch' && !watching.has(m.id)) {
         const t = T.thread(m.id); t.load(); t.viewers++; t.follow()
         run('update threads set unread=0 where id=? and unread=1', m.id)
-        const ops = (o: T.Op[]) => say(ws, { t: 'ops', id: m.id, ops: o }), state = () => say(ws, { t: 'thread', id: m.id, view: t.view() })
+        const ops = (o: Op[]) => say(ws, { t: 'ops', id: m.id, ops: o }), state = () => say(ws, { t: 'thread', id: m.id, view: t.view() })
         t.on('ops', ops); t.on('state', state)
         watching.set(m.id, () => { t.off('ops', ops); t.off('state', state); if (!--t.viewers) t.unfollow() })
         say(ws, { t: 'snapshot', id: m.id, items: t.items.list.slice(-400), start: t.start, view: t.view() })

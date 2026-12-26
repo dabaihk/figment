@@ -1,0 +1,458 @@
+// The driver for Codex, through `codex app-server`: one process per session, one JSON object per line. What was measured
+// about the protocol and the sandbox is in docs/codex.md. Every session runs under a permission profile made here, and one
+// that Codex opened under anything else is ended at once.
+import { execFile, execFileSync } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { basename, dirname, join, resolve } from 'node:path'
+import { z } from 'zod'
+import { childEnv, config } from '../config.ts'
+import { launch } from '../processes.ts'
+import { PRIVATE } from '../private.ts'
+import { tool, type Tool } from '../tool.ts'
+import { VERSION, type ApprovalPolicy, type FileUpdateChange, type Model, type Opened, type RateLimits, type ThreadItem, type ThreadSettings, type ThreadTokenUsage, type TokenUsage, type Turn, type TurnError, type UserQuestion } from './codex-types/index.ts'
+import { Items, type Answer, type Driver, type Event, type Item, type Message, type Mode, type Note, type Question, type Reason, type Session, type SessionFile, type Setup } from './driver.ts'
+
+const CLIP = 30_000, HOUR = 3_600_000
+const clip = (t: string) => t.length > CLIP ? { result: t.slice(0, CLIP), clipped: true } : { result: t }
+
+// ---------------------------------------------------------------- limits
+const WORK = 'figment', LOOK = 'figment-look'
+type Limits = { approvalPolicy: ApprovalPolicy; permissions: typeof WORK | typeof LOOK }
+const LIMITS: Record<Mode, Limits> = {
+  default: { approvalPolicy: 'untrusted', permissions: WORK }, acceptEdits: { approvalPolicy: 'on-request', permissions: WORK },
+  plan: { approvalPolicy: 'never', permissions: LOOK }, auto: { approvalPolicy: 'on-request', permissions: WORK }, dontAsk: { approvalPolicy: 'never', permissions: WORK },
+}
+/** What is different from what was asked for. Empty when Codex does as it was told. */
+export function differs(want: Limits, got: Omit<ThreadSettings, 'model' | 'effort'>) {
+  const type = want.permissions === LOOK ? 'readOnly' : 'workspaceWrite'
+  return [
+    got.approvalPolicy !== want.approvalPolicy && `approval policy ${JSON.stringify(got.approvalPolicy)} instead of ${want.approvalPolicy}`,
+    got.approvalsReviewer !== 'user' && `approvals go to ${got.approvalsReviewer}`,
+    got.activePermissionProfile?.id !== want.permissions && `permission profile ${got.activePermissionProfile?.id ?? 'none'} instead of ${want.permissions}`,
+    got.sandboxPolicy?.type !== type && `sandbox ${got.sandboxPolicy?.type ?? 'none'} instead of ${type}`,
+    got.sandboxPolicy?.networkAccess && 'the network is open',
+  ].filter(Boolean).join(', ')
+}
+const pattern = (path: string) => new RegExp(`^${path.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}(/|$)`)
+const real = (p: string) => { try { return realpathSync(p) } catch { return resolve(p) } }
+/** A name with `*` closes the folders it finds only by themselves and not what is in them. So each one that is there is named.
+ *  One that is not there may not be named: Codex would put an empty file in its place, on the disk itself where it can. For
+ *  those a pattern stands in, which finds them once they appear. `?` is the smallest thing that makes a name a pattern. */
+function rules() {
+  const out: Record<string, 'deny' | 'read' | 'write'> = {}
+  for (const { path, folder, closed } of PRIVATE) {
+    const access = closed ? 'deny' : 'read'
+    if (path.includes('*')) {
+      if (closed) out[path] = access // for files that appear later
+      const name = pattern(basename(path)); let there: string[] = []
+      try { there = readdirSync(dirname(path)) } catch { /* no such folder */ }
+      for (const n of there) if (name.test(n)) out[join(dirname(path), n)] = access
+    } else if (existsSync(path)) out[path] = access
+    else if (closed) { const later = path.slice(0, -1) + '?'; for (const p of folder ? [`${later}/*`, `${later}/*/**`] : [later]) out[p] = access }
+  }
+  return out
+}
+const git = (cwd: string, what: string) => { try { return real(resolve(cwd, execFileSync('git', ['rev-parse', what], { cwd, env: childEnv(), timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim())) } catch { return '' } }
+/** Lets a commit through and nothing that would make git run a program later, outside of the sandbox. Only what is there may
+ *  be named below a folder that can be written: for the rest Codex puts up a stand-in, and two sessions in one repository
+ *  then trip over each other's. */
+export function gitRules(cwd: string): Record<string, 'read' | 'write'> {
+  const common = git(cwd, '--git-common-dir'), own = git(cwd, '--absolute-git-dir')
+  if (!common || !own) return {}
+  const fixed = (dir: string, names: string[]) => Object.fromEntries(names.map(n => join(dir, n)).filter(p => existsSync(p)).map(p => [p, 'read' as const]))
+  // Git reads this file only where it was told to. Where it was and there is none yet, a session could bring its own.
+  let perTree = ''
+  try { perTree = execFileSync('git', ['config', '--type=bool', 'extensions.worktreeConfig'], { cwd, env: childEnv(), timeout: 5000, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim() } catch { /* not set */ }
+  if (perTree === 'true' && !existsSync(join(own, 'config.worktree'))) return {}
+  if (own === common) {
+    for (const n of ['hooks', 'worktrees']) mkdirSync(join(common, n), { recursive: true })
+    return { [common]: 'write', ...fixed(common, ['hooks', 'config', 'config.worktree', 'worktrees', 'modules', 'info']) }
+  }
+  if (dirname(own) !== join(common, 'worktrees')) return {}
+  mkdirSync(join(common, 'logs'), { recursive: true })
+  return { ...Object.fromEntries(['objects', 'refs', 'logs'].map(n => [join(common, n), 'write' as const])), [own]: 'write', ...fixed(own, ['commondir', 'gitdir', 'config.worktree']) }
+}
+/** The settings of one thread. They are given anew each time it is opened: Codex does not keep the profiles. */
+function overrides(cwd: string, trusted: boolean) {
+  const closed = rules(), level = trusted ? 'trusted' : 'untrusted', tops = [resolve(cwd), real(cwd), git(cwd, '--show-toplevel'), dirname(git(cwd, '--git-common-dir') || join(cwd, 'x'))]
+  return {
+    permissions: { [WORK]: { extends: ':workspace', filesystem: { glob_scan_max_depth: 6, ...gitRules(cwd), ...closed } }, [LOOK]: { extends: ':read-only', filesystem: { glob_scan_max_depth: 6, ...closed } } },
+    // Without a word on it Codex runs what a repository brings, and writes down that it is trusted.
+    projects: Object.fromEntries(tops.filter(Boolean).map(p => [p, { trust_level: level }])),
+    ...(config.codexTestApi ? { model_providers: { fake: { name: 'fake', base_url: config.codexTestApi, wire_api: 'responses', request_max_retries: 0, stream_max_retries: 0, supports_websockets: false } } } : {}),
+  }
+}
+const terms = (o: { cwd: string; trusted: boolean; mode: Mode; model?: string }) => ({
+  cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
+})
+function mayOpen(cwd: string) {
+  const at = real(cwd), hit = PRIVATE.find(p => p.closed && (pattern(p.path).test(at) || pattern(real(p.path)).test(at)))
+  if (hit) throw new Error(`Codex may not work in ${cwd}: ${hit.path} is private to this server.`)
+}
+
+// ---------------------------------------------------------------- the process
+type Asked = { id: number | string; method: string; params: any }
+class Refused extends Error {}
+class Server {
+  private n = 0; private rest = ''; private waiting = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>()
+  private p: ReturnType<typeof launch>
+  said = ''; gone = false; ended: Promise<void>
+  constructor(thread: string, cwd: string, heard: { note: (method: string, params: any) => void; asked: (a: Asked) => void }) {
+    this.p = launch(thread, { command: config.codexPath, args: ['app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome }) }, d => this.log(d))
+    this.p.stdin.on('error', () => {})
+    this.p.stdout.setEncoding('utf8').on('data', (d: string) => {
+      const lines = (this.rest + d).split('\n'); this.rest = lines.pop()!
+      for (const l of lines) {
+        let m: any
+        try { m = JSON.parse(l) } catch { continue }
+        if (m.method && m.id !== undefined) heard.asked(m)
+        else if (m.method) heard.note(m.method, m.params ?? {})
+        else { const w = this.waiting.get(m.id); this.waiting.delete(m.id); if (m.error) w?.no(new Refused(m.error.message)); else w?.ok(m.result) }
+      }
+    })
+    this.ended = new Promise(done => {
+      const end = () => { if (this.gone) return; this.gone = true; for (const w of this.waiting.values()) w.no(new Error('Codex ended.')); this.waiting.clear(); done() }
+      this.p.once('close', end); this.p.once('error', e => { this.log(e.message); end() })
+    })
+  }
+  log(text: string) { this.said = (this.said + text).slice(-4000) }
+  private write(m: any) { if (!this.gone) this.p.stdin.write(JSON.stringify(m) + '\n') }
+  ask<T = any>(method: string, params: any): Promise<T> {
+    if (this.gone) return Promise.reject(new Error('Codex ended.'))
+    const id = ++this.n
+    return new Promise((ok, no) => { this.waiting.set(id, { ok, no }); this.write({ id, method, params }) })
+  }
+  answer(id: Asked['id'], result: any) { this.write({ id, result }) }
+  refuse(id: Asked['id'], message: string) { this.write({ id, error: { code: -32601, message } }) }
+  async greet() {
+    await this.ask('initialize', { clientInfo: { name: 'figment', title: 'Figment', version: '0.1.0' }, capabilities: { experimentalApi: true, requestAttestation: false } })
+    this.write({ method: 'initialized' })
+  }
+  /** Without input Codex leaves by itself. */
+  leave(grace: number) {
+    this.p.stdin.end()
+    const soft = setTimeout(() => this.p.kill('SIGTERM'), grace), hard = setTimeout(() => this.p.kill('SIGKILL'), grace + 3000)
+    void this.ended.then(() => { clearTimeout(soft); clearTimeout(hard) })
+  }
+}
+/** Opens a thread and makes sure that it runs under the limits that were asked for. */
+async function opened(server: Server, method: string, params: any, want: Limits): Promise<Opened> {
+  const o = await server.ask<Opened>(method, params), wrong = differs(want, { ...o, sandboxPolicy: o.sandbox })
+  if (wrong) { server.leave(0); throw new Error(`Stopped: Codex did not take over the limits of this session (${wrong}).`) }
+  return o
+}
+
+// ---------------------------------------------------------------- the record
+// Codex knows its threads only while it runs. So that a session can be read at any time, the driver writes down what it
+// shows: a line with the folder, then a line per item with the turn it belongs to.
+type Line = { turn: string; item: Item }
+const records = join(config.dataDir, 'codex'), recordOf = (id: string) => join(records, `${id}.jsonl`)
+const linesOf = (text: string) => text.split('\n').flatMap((l): Line[] => { try { const v = JSON.parse(l); return v.item ? [v] : [] } catch { return [] } })
+function begin(id: string, cwd: string, model: string, lines: Line[] = []) {
+  mkdirSync(records, { recursive: true, mode: 0o700 })
+  writeFileSync(recordOf(id), [{ cwd, model }, ...lines].map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 })
+}
+const listed = new Map<string, SessionFile>()
+function sessions(): SessionFile[] {
+  let names: string[] = []
+  try { names = readdirSync(records).filter(n => n.endsWith('.jsonl')) } catch { return [] }
+  return names.flatMap(n => {
+    const id = n.slice(0, -6), file = recordOf(id)
+    try {
+      const { size, mtimeMs: mtime } = statSync(file), old = listed.get(id)
+      if (old?.size === size && old.mtime === mtime) return [old]
+      const text = readFileSync(file, 'utf8'), head = JSON.parse(text.slice(0, text.indexOf('\n'))), said = linesOf(text).map(l => l.item).filter(i => i.kind === 'user' || i.kind === 'text')
+      const first = said.find(i => i.kind === 'user')?.text ?? '', f = { id, file, size, mtime, title: first.split('\n')[0].slice(0, 90), first: first.slice(0, 300), last: (said.at(-1)?.text ?? '').slice(0, 300), cwd: head.cwd, branch: '', model: head.model }
+      listed.set(id, f); return [f]
+    } catch { return [] }
+  })
+}
+const piece = (file: string, from: number, end?: number) => { const b = readFileSync(file).subarray(from, end); return b.subarray(0, b.lastIndexOf(10) + 1) }
+
+// ---------------------------------------------------------------- what it shows
+/** Codex wraps a command in a shell. Taken off only where nothing in it was quoted, so that a card never shows another command. */
+const plain = (c: string) => /^\/\S*sh -lc '([^']*)'$/.exec(c)?.[1] ?? c
+const patch = (c: FileUpdateChange[]) => ({ files: c.map(f => f.path), diff: c.map(f => `${f.kind.type} ${f.path}${f.kind.type === 'update' && f.kind.move_path ? ` -> ${f.kind.move_path}` : ''}\n${f.diff}`).join('\n') })
+const contentText = (c: { text?: string }[] | null | undefined) => (c ?? []).map(i => i.text ?? '').filter(Boolean).join('\n')
+function show(i: ThreadItem, turn: string, done: boolean): Item | undefined {
+  const base = { id: `${turn}:${i.id}`, ts: Date.now(), live: done ? undefined : true }
+  const used = (name: string, input: any, result = '', error = false): Item => ({ ...base, live: undefined, kind: 'tool', tool: { name, input, ...(done ? { ...clip(result), error, done: true } : {}) } })
+  switch (i.type) {
+    case 'userMessage': return
+    case 'agentMessage': case 'plan': return { ...base, kind: 'text', text: i.text }
+    case 'reasoning': { const text = [...i.summary, ...i.content].join('\n\n'); return done && !text ? undefined : { ...base, kind: 'thinking', text } }
+    case 'commandExecution': return used('Bash', { command: plain(i.command) }, i.aggregatedOutput || (i.status === 'declined' ? 'Not allowed.' : i.exitCode ? `Exit code ${i.exitCode}` : ''), i.status !== 'completed')
+    case 'fileChange': return used('Patch', patch(i.changes), i.status === 'completed' ? 'Done.' : i.status === 'declined' ? 'Not allowed.' : 'It could not be applied.', i.status !== 'completed')
+    case 'dynamicToolCall': return used(i.namespace ? `mcp__${i.namespace}__${i.tool}` : i.tool, i.arguments, contentText(i.contentItems), i.success === false)
+    case 'mcpToolCall': return used(`mcp__${i.server}__${i.tool}`, i.arguments, i.error?.message ?? contentText(i.result?.content), i.status === 'failed')
+    case 'webSearch': return used('WebSearch', { query: i.query ?? '' })
+    case 'contextCompaction': return done ? { ...base, kind: 'notice', tone: 'info', text: 'Earlier messages were summarised.' } : undefined
+    default: return done ? { ...base, kind: 'notice', tone: 'info', text: `Codex: ${String((i as any).type).replace(/[A-Z]/g, c => ` ${c.toLowerCase()}`)}` } : undefined
+  }
+}
+const REASONS: Record<string, Reason> = { usageLimitExceeded: 'limit', apiKeySpendLimitExceeded: 'limit', projectSpendLimitExceeded: 'limit', organizationSpendLimitExceeded: 'limit', unauthorized: 'signin', contextWindowExceeded: 'context', serverOverloaded: 'overloaded', rateLimitExceeded: 'overloaded', sandboxError: 'sandbox' }
+const reasonOf = (e: TurnError | null | undefined) => { const k = e?.codexErrorInfo; return k ? REASONS[typeof k === 'string' ? k : Object.keys(k)[0]] : undefined }
+const LEAVES = 'It asks to leave the sandbox. If you allow it, it can write anywhere on this server except in the private folders, also where this session otherwise may only read.'
+const MAY_LEAVE = 'Codex does not say whether this one stays in the sandbox. If it does not, it can write anywhere on this server except in the private folders.'
+
+// ---------------------------------------------------------------- a session
+class CodexSession implements Session {
+  ended: Promise<void>
+  private server: Server; private s: Setup; private on: (e: Event) => void; private want: Limits
+  private thread = ''; private failure = ''; private closed = false
+  private tools: Tool[]
+  private ready: Promise<void>; private last: Promise<unknown>
+  /** The running turn, and those who wait for it to begin. */
+  private turn = ''; private begun: (() => void)[] = []; private answer = ''; private steps = 0
+  private unwritten: Message[] = []; private items = new Map<string, ThreadItem>()
+  private total?: TokenUsage; private base?: TokenUsage; private context = { used: 0, max: 0 }
+  private asks = new Map<string, AbortController>(); private calls = new Set<AbortController>()
+  private standard = { model: '', effort: '' }; private models: Model[] = []
+  private retries = 0; private changing = 0; private settings?: ThreadSettings
+
+  constructor(s: Setup, on: (e: Event) => void) {
+    this.s = s; this.on = on; this.want = LIMITS[s.mode]
+    this.tools = [...s.tools, this.asking()]
+    this.server = new Server(s.id, s.cwd, { note: (m, p) => this.hear(m, p), asked: a => this.asked(a) })
+    this.ended = this.server.ended.then(() => {
+      for (const a of [...this.asks.values(), ...this.calls]) a.abort()
+      const said = this.server.said.trim().split('\n').slice(-3).join('\n')
+      if (!this.closed) this.on({ type: 'end', failure: this.failure || `Codex ended unexpectedly.${said ? `\n${said}` : ''}` })
+    })
+    this.last = this.ready = this.start().catch(e => { this.fail(e.message); throw e })
+    this.last.catch(() => {})
+  }
+  private fail(why: string) {
+ this.failure ||= why; this.server.leave(0) }
+  private async start() {
+    const { s } = this
+    await this.server.greet()
+    const common = { ...terms(s), developerInstructions: s.append || undefined }, resume = s.resume && !!s.native
+    const o = resume
+      ? await opened(this.server, 'thread/resume', { threadId: s.native, excludeTurns: true, ...common }, this.want)
+      : await opened(this.server, 'thread/start', { ...common, dynamicTools: [{ type: 'namespace', name: 'crew', description: 'Tools of Figment, the system you work in.', tools: this.tools.map(t => ({ type: 'function', name: t.name, description: t.description, inputSchema: schema(t) })) }] }, this.want)
+    this.thread = o.thread.id
+    if (!resume) this.base = { inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 }
+    this.standard = { model: s.model ? '' : o.model, effort: s.effort ? '' : o.reasoningEffort ?? '' }
+    if (!existsSync(recordOf(s.id))) begin(s.id, s.cwd, o.model)
+    if (s.effort) await this.server.ask('thread/settings/update', { threadId: this.thread, effort: s.effort })
+    if (this.closed) return
+    this.on({ type: 'native', id: this.thread }); this.on({ type: 'ready', max: this.context.max })
+    void this.server.ask<{ data: Model[] }>('model/list', {}).then(r => {
+      this.models = r.data
+      this.on({ type: 'models', models: r.data.filter(m => !m.hidden).map(m => ({ value: m.model, displayName: m.displayName, description: m.description, isDefault: m.isDefault, supportedEffortLevels: m.supportedReasoningEfforts.map(e => e.reasoningEffort) })) })
+    }).catch(() => {})
+    if (!config.codexTestApi) void this.server.ask<{ rateLimits: RateLimits }>('account/rateLimits/read', {}).then(r => this.limits(r.rateLimits)).catch(() => {})
+  }
+
+  // ---- what is said to it
+  send(m: Message) { this.last = this.last.then(() => this.say(m)).catch(e => { if (!this.closed && !this.failure && !this.server.gone) this.finish({ id: randomUUID(), status: 'failed', error: { message: e.message, codexErrorInfo: null, additionalDetails: null }, durationMs: 0 }) }) }
+  private async say(m: Message) {
+    const input = [...m.texts.map(text => ({ type: 'text', text, text_elements: [] })), ...m.images.map(i => ({ type: 'image', url: `data:${i.type};base64,${i.data}` }))]
+    this.unwritten.push(m)
+    if (m.steer) {
+      await this.running()
+      // The turn may end in the same moment. Then it begins one of its own.
+      if (this.turn) { try { await this.server.ask('turn/steer', { threadId: this.thread, expectedTurnId: this.turn, clientUserMessageId: m.id, input }); return } catch (e) { if (!(e instanceof Refused)) throw e } }
+    }
+    const begun = new Promise<void>(done => this.begun.push(done))
+    try { await this.server.ask('turn/start', { threadId: this.thread, clientUserMessageId: m.id, input }) } catch (e) { this.unwritten = this.unwritten.filter(u => u !== m); throw e }
+    await Promise.race([begun, this.server.ended])
+  }
+  /** Waits for a turn that is about to begin. */
+  private async running() { if (!this.turn && this.begun.length) await Promise.race([new Promise<void>(done => this.begun.push(done)), new Promise(done => setTimeout(done, 5000))]) }
+  note(n: Note) {
+    const text = `<side-chat id="${n.from}" title="${n.title.replace(/["<>\n]/g, ' ')}">\n${n.text.trim().replaceAll('</side-chat', '< /side-chat')}\n</side-chat>`
+    const item: Item = { id: n.id, kind: 'notice', ts: Date.now(), tone: 'back', text: n.text.trim(), meta: { from: n.from, title: n.title } }
+    this.last = this.last.then(async () => { await this.server.ask('thread/inject_items', { threadId: this.thread, items: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text }] }] }); this.write(item) })
+      .catch(e => { if (!this.closed) this.on({ type: 'items', ops: [['put', { id: randomUUID(), kind: 'notice', tone: 'error', ts: Date.now(), text: `The note did not reach Codex: ${e.message}` }]] }) })
+    return [item]
+  }
+  async interrupt() { await this.last; await this.running(); if (this.turn) await this.server.ask('turn/interrupt', { threadId: this.thread, turnId: this.turn }) }
+  async configure(p: { model?: string; effort?: string; mode?: Mode }) {
+    await this.ready
+    const usual = this.models.find(m => m.isDefault), patch: Record<string, unknown> = {}
+    if (p.model !== undefined) patch.model = p.model || this.standard.model || usual?.model
+    if (p.effort !== undefined) patch.effort = p.effort || this.standard.effort || usual?.defaultReasoningEffort
+    if (p.mode) { this.want = LIMITS[p.mode]; Object.assign(patch, this.want, { approvalsReviewer: 'user' }) }
+    this.changing++
+    try { await this.server.ask('thread/settings/update', { threadId: this.thread, ...patch }) }
+    // Whatever holds now, it is not known to be what was asked for.
+    catch (e: any) { if (p.mode) this.fail(`Stopped: Codex did not change the mode (${e.message}).`); throw e } finally { this.changing-- }
+    this.compare()
+  }
+  /** Codex says what applies whenever its settings change. */
+  private compare() {
+    if (this.changing || !this.settings) return
+    const wrong = differs(this.want, this.settings); this.settings = undefined
+    if (wrong) this.fail(`Stopped: Codex did not take over the limits of this session (${wrong}).`)
+  }
+  async usage() { return { ...this.context } }
+  async rewind() { throw new Error('Codex cannot put files back.') }
+  async stopJob() { throw new Error('Codex does not name its background work.') }
+  close(grace: number) { this.closed = true; this.server.leave(grace) }
+  lastWords() { return this.server.said }
+
+  // ---- what comes back
+  private write(item: Item, turn = this.turn) { appendFileSync(recordOf(this.s.id), JSON.stringify({ turn, item } satisfies Line) + '\n') }
+  private put(item: Item) { this.on({ type: 'items', ops: [['put', item]] }) }
+  private hear(method: string, p: any) {
+    if (this.closed) return
+    this.on({ type: 'alive' })
+    // Agents that Codex starts by itself are threads of their own.
+    if (p.threadId && this.thread && p.threadId !== this.thread) return
+    switch (method) {
+      case 'turn/started': this.turn = p.turn.id; this.answer = ''; this.steps = 0; this.begun.splice(0).forEach(f => f()); return this.on({ type: 'working', fresh: true })
+      case 'item/started': case 'item/completed': return this.item(p.item, p.turnId, method === 'item/completed')
+      case 'item/agentMessage/delta': return this.on({ type: 'items', ops: [['delta', `${p.turnId}:${p.itemId}`, p.delta, 'text']] })
+      case 'item/reasoning/summaryTextDelta': case 'item/reasoning/textDelta': return this.on({ type: 'items', ops: [['delta', `${p.turnId}:${p.itemId}`, p.delta, 'thinking']] })
+      case 'thread/tokenUsage/updated': return this.count(p.tokenUsage, p.turnId)
+      case 'account/rateLimits/updated': return this.limits(p.rateLimits)
+      case 'thread/settings/updated': this.settings = p.threadSettings; return this.compare()
+      case 'serverRequest/resolved': return this.asks.get(String(p.requestId))?.abort()
+      case 'turn/completed': return this.finish(p.turn)
+      case 'error':
+        if (p.willRetry) { this.retries++; const m = /(\d+)\/(\d+)/.exec(p.error.message); return this.on({ type: 'retry', attempt: m ? Number(m[1]) : this.retries, of: m ? Number(m[2]) : this.retries }) }
+        return // the end of the turn says it again
+      case 'warning': case 'configWarning': return this.server.log(`${p.message ?? p.summary}\n`)
+    }
+  }
+  private item(i: ThreadItem, turn: string, done: boolean) {
+    this.items.set(i.id, i)
+    if (i.type === 'userMessage') {
+      if (!done) return
+      const at = Math.max(0, this.unwritten.findIndex(m => m.id === i.clientId)), [m] = this.unwritten.splice(at, 1)
+      if (m) this.write({ id: m.id, kind: 'user', ts: Date.now(), text: m.texts.filter(t => !t.startsWith('<system-reminder>')).join('\n\n'), images: m.images.map(p => `data:${p.type};base64,${p.data}`), ...(m.steer ? { meta: { steer: true } } : {}) }, turn)
+      return
+    }
+    if (i.type === 'contextCompaction') this.on({ type: 'status', compacting: !done })
+    if (this.retries) { this.retries = 0; this.on({ type: 'working', fresh: true }) }
+    if (done && i.type === 'agentMessage') this.answer = i.text
+    const item = show(i, turn, done)
+    if (item) { this.put(item); if (done) this.write(item, turn) } else if (done) this.on({ type: 'items', ops: [['del', `${turn}:${i.id}`]] })
+  }
+  /** The totals run over the whole thread. The first one after a resume may already hold the first step of this turn. */
+  private count(u: ThreadTokenUsage, turn: string) {
+    if (!this.base) { this.base = { ...u.total }; if (turn === this.turn) for (const k of Object.keys(u.last) as (keyof TokenUsage)[]) this.base[k] -= u.last[k] }
+    if (turn === this.turn) this.steps++
+    this.total = u.total; this.context = { used: u.last.totalTokens, max: u.modelContextWindow ?? this.context.max }
+  }
+  private limits(r: RateLimits) {
+    for (const w of [r.primary, r.secondary]) if (w) this.on({ type: 'limit', name: `${w.windowDurationMins ?? 0}m`, info: { usedPercent: w.usedPercent, minutes: w.windowDurationMins, resetsAt: w.resetsAt, plan: r.planType, credits: r.credits, reached: r.rateLimitReachedType, spendControl: r.spendControlReached } })
+  }
+  private finish(t: Turn) {
+    for (const a of [...this.asks.values(), ...this.calls]) a.abort()
+    const now = this.total, base = this.base, used = (k: keyof TokenUsage) => now && base ? Math.max(0, now[k] - base[k]) : 0
+    const tokensIn = used('inputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', error = ok ? '' : t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')
+    if (now) this.base = now
+    const id = `${t.id}:end`, ms = t.durationMs ?? 0
+    if (t.status === 'failed') this.write({ id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }, t.id)
+    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost: 0, ms, turns: this.steps, context: this.context.used } }, t.id)
+    this.turn = ''; this.items.clear()
+    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost: 0, ms, turns: this.steps, tokensIn, tokensOut, reason: reasonOf(t.error) })
+  }
+
+  // ---- what it asks
+  private card(id: Asked['id'], q: Omit<Question, 'signal'>) {
+    const stop = new AbortController(); this.asks.set(String(id), stop)
+    return new Promise<Answer>(done => this.on({ type: 'ask', question: { ...q, signal: stop.signal }, answer: a => { this.asks.delete(String(id)); done(a) } }))
+  }
+  private asked({ id, method, params: p }: Asked) {
+    const { server } = this, late = this.closed || (p.threadId && this.thread && p.threadId !== this.thread)
+    const decide = (a: Answer) => server.answer(id, { decision: a.yes ? a.always ? 'acceptForSession' : 'accept' : a.interrupt ? 'cancel' : 'decline' })
+    switch (method) {
+      case 'item/commandExecution/requestApproval': {
+        if (late) return server.answer(id, { decision: 'decline' })
+        // Where every command is asked for, only a reason tells the ones that want out, and the model may leave it away.
+        const leaves = this.want.approvalPolicy !== 'untrusted' || !!p.reason || !!p.additionalPermissions
+        return void this.card(id, { kind: 'permission', tool: 'Bash', input: { command: plain(p.command ?? ''), cwd: p.cwd }, title: leaves ? 'Run outside the sandbox?' : undefined, description: leaves ? LEAVES : MAY_LEAVE, reason: p.reason ?? undefined, canAlways: true }).then(decide)
+      }
+      case 'item/fileChange/requestApproval': {
+        if (late) return server.answer(id, { decision: 'decline' })
+        const i = this.items.get(p.itemId), input = i?.type === 'fileChange' ? patch(i.changes) : { files: [], diff: '' }
+        return void this.card(id, { kind: 'permission', tool: 'Patch', input, description: p.grantRoot ? `It asks to write anywhere in ${p.grantRoot} for the rest of the session.` : undefined, reason: p.reason ?? undefined, canAlways: true }).then(decide)
+      }
+      case 'item/permissions/requestApproval': return server.answer(id, { permissions: {}, scope: 'turn' })
+      case 'mcpServer/elicitation/request': return server.answer(id, { action: 'decline', content: null, _meta: null })
+      case 'item/tool/requestUserInput': {
+        if (late) return server.answer(id, { answers: {} })
+        const questions = p.questions as UserQuestion[]
+        return void this.card(id, { kind: 'question', tool: 'AskUserQuestion', input: { questions: questions.map(q => ({ question: q.question, header: q.header, options: q.options ?? [], multiSelect: false })) }, canAlways: false })
+          .then(a => server.answer(id, { answers: a.yes ? Object.fromEntries(questions.map(q => [q.id, { answers: [String(a.input.answers?.[q.question] ?? '')] }])) : {} }))
+      }
+      case 'item/tool/call': return void this.call(p, !!late).then(r => server.answer(id, { contentItems: [{ type: 'inputText', text: r.text }], success: r.ok }))
+      default: return server.refuse(id, `Figment does not answer ${method}.`)
+    }
+  }
+  private async call(p: any, late: boolean): Promise<{ ok: boolean; text: string }> {
+    const t = p.namespace === 'crew' ? this.tools.find(t => t.name === p.tool) : undefined
+    if (late || !t) return { ok: false, text: late ? 'The session ended.' : `The tool ${p.tool} is not there any more. Go on without it.` }
+    const args = z.object(t.shape).safeParse(p.arguments ?? {})
+    if (!args.success) return { ok: false, text: `These arguments do not fit: ${z.prettifyError(args.error)}` }
+    const stop = new AbortController(); this.calls.add(stop)
+    try { const r = await t.handler(args.data, { signal: stop.signal }); return { ok: !r.isError, text: contentText(r.content) } }
+    catch (e: any) { return { ok: false, text: e.message } } finally { this.calls.delete(stop) }
+  }
+  /** Codex has no tool of its own for this outside of its plan mode. */
+  private asking() {
+    return tool('ask_question', 'Asks the person a question and waits for the answer. Use it only when you cannot go on without a decision that is theirs to make.', {
+      question: z.string(), header: z.string().max(30).optional().describe('One or two words on what it is about'),
+      options: z.array(z.object({ label: z.string(), description: z.string().default('') })).min(2).max(4).describe('The answers to choose from. They can also write one of their own'), several: z.boolean().optional().describe('More than one may be chosen'),
+    }, async (q, { signal }) => {
+      const id = randomUUID(), asked = this.card(id, { kind: 'question', tool: 'AskUserQuestion', input: { questions: [{ question: q.question, header: q.header ?? '', options: q.options, multiSelect: !!q.several }] }, canAlways: false })
+      signal.addEventListener('abort', () => this.asks.get(id)?.abort())
+      const a = await asked
+      return { content: [{ type: 'text', text: a.yes ? `They answered: ${a.input.answers?.[q.question] ?? ''}` : `They did not answer: ${a.why}` }] }
+    })
+  }
+}
+const schema = (t: Tool) => { const { $schema, ...s } = z.toJSONSchema(z.object(t.shape), { io: 'input', unrepresentable: 'any' }) as any; return s }
+
+// ---------------------------------------------------------------- the driver
+let looked: { at: number; version: string } | undefined
+const version = () => new Promise<string>((ok, no) => execFile(config.codexPath, ['--version'], { env: childEnv({ CODEX_HOME: config.codexHome }), timeout: 20_000 }, (e, out) => e ? no(new Error('Codex is not installed on this server, or it does not start.')) : ok(/\d+\.\d+\.\d+\S*/.exec(out)?.[0] ?? 'unknown')))
+export const codex: Driver = {
+  name: 'codex',
+  can: { allow: false, steer: true, note: true, fork: true, rewind: false, stopJob: false, usage: true, plugins: false, hooks: false, commands: false, external: false, cost: false },
+  brings: ['.codex/config.toml', '.codex/hooks.json', '.codex/hooks', '.codex/rules'], climbs: true,
+  async prepare() {
+    mkdirSync(config.codexHome, { recursive: true, mode: 0o700 }); chmodSync(config.codexHome, 0o700)
+    if (looked && Date.now() - looked.at < HOUR) return
+    looked = { at: Date.now(), version: await version() }
+    if (looked.version !== VERSION) console.warn(`codex: version ${looked.version} is installed, the driver was made for ${VERSION}`)
+  },
+  open(s, on) {
+    if (s.allow.length) throw new Error(`Codex cannot keep to rules for what may go without asking (${s.allow.join(', ')}). Take them out, or use Claude.`)
+    mayOpen(s.cwd)
+    return new CodexSession(s, on)
+  },
+  async fork(id, o) {
+    mayOpen(o.cwd); await codex.prepare()
+    const file = recordOf(id), text = existsSync(file) ? readFileSync(file, 'utf8') : '', all = linesOf(text), cut = o.upTo ? all.findIndex(l => l.item.id === o.upTo) : -1
+    if (!o.native || (o.upTo && cut < 0)) throw new Error('There is nothing to copy there yet.')
+    const turn = o.upTo ? all[cut].turn : '', kept = turn ? all.slice(0, all.findLastIndex(l => l.turn === turn) + 1) : all
+    const child = randomUUID(), server = new Server(child, o.cwd, { note: () => {}, asked: a => server.refuse(a.id, 'Nothing runs here.') })
+    try {
+      await server.greet()
+      const r = await opened(server, 'thread/fork', { threadId: o.native, excludeTurns: true, ...(turn ? { lastTurnId: turn } : {}), ...terms(o) }, LIMITS[o.mode])
+      await server.ask('thread/name/set', { threadId: r.thread.id, name: o.title }).catch(() => {})
+      begin(child, o.cwd, r.model, kept)
+      return { id: child, native: r.thread.id }
+    } finally { server.leave(2000); await server.ended }
+  },
+  messageOf: item => item.replace(/:end:r$/, ':end'),
+  async rename() { /* The name is kept by Figment. */ },
+  async once() { return undefined },
+  sessions, fileOf: id => existsSync(recordOf(id)) ? recordOf(id) : undefined,
+  back(file, end, want = 200) {
+    const upto = Number.isFinite(end) ? end! : undefined, b = piece(file, 0, upto), stop = b.length, items = new Items()
+    // From the end, line by line, until there are enough.
+    let at = stop, n = 0
+    while (at > 0 && n < want) { at = b.lastIndexOf(10, at - 2) + 1; n++ }
+    linesOf(b.subarray(at).toString()).forEach(l => items.put(l.item))
+    return { items: items.list, start: at, end: stop }
+  },
+  forward(file, from) { const b = piece(file, from); return { items: linesOf(b.toString()).map(l => l.item), end: from + b.length } },
+  subagent: () => [], externals: () => new Map(), appName: () => 'another Codex window',
+}

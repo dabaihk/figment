@@ -1,7 +1,7 @@
 // How agents talk: channels everybody in a project can read, and direct messages between two. A message reaches those it
 // names with @, or the other one in a direct message. An agent at work hears it between two steps; one at rest is woken by a
 // task of the kind `message`. What a channel holds beyond that is read by those who look.
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { all, insert, one, run, update } from './db.ts'
 import { changed, emit } from './bus.ts'

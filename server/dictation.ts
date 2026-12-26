@@ -1,12 +1,12 @@
 // Puts right what the browser misheard. A small model reads the spoken words beside the names that are in use here, and
 // changes only what was recognised wrongly. It has no tools and leaves no session behind.
-import { query } from '@anthropic-ai/claude-agent-sdk'
 import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
-import { childEnv, config } from './config.ts'
+import { childEnv } from './config.ts'
 import { agents } from './team.ts'
 import { projectById, projects } from './projects.ts'
 import { Problem } from './threads.ts'
+import { drivers } from './drivers/index.ts'
 
 const LONGEST = 6000, PATIENCE = 30_000
 const TERMS = 'Claude Code, Claude, Anthropic, Opus, Sonnet, Haiku, Figment, MCP, API, SDK, CLI, OAuth, JSON, YAML, regex, localhost, npm, Node, TypeScript, React, Vite, CSS, SQL, SQLite, Postgres, Docker, Git, GitHub, commit, branch, worktree, rebase, merge, pull request, repo, diff, webhook, cron, endpoint, async, WebSocket, Cloudflare, frontend, backend, deploy'
@@ -39,12 +39,7 @@ export async function correct(project: string, said: string, cwd: string): Promi
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), PATIENCE)
   try {
     const names = [...new Set([...agents(project).map(a => a.name), projectById(project).name, ...projects().map(p => p.name), basename(cwd), await branchOf(cwd)])].filter(Boolean)
-    const q = query({ prompt: `Names in use: ${names.join(', ')}\nCommon terms: ${TERMS}\n\n<dictated>\n${said}\n</dictated>`, options: {
-      cwd: config.dataDir, pathToClaudeCodeExecutable: config.claudePath || undefined, env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1' }), abortController: stop,
-      model: 'haiku', effort: 'low', title: 'Dictation', systemPrompt: RULES, tools: [], settingSources: [], strictMcpConfig: true, persistSession: false, maxTurns: 1, thinking: { type: 'disabled' },
-    } })
-    let text: string | undefined
-    for await (const m of q) if (m.type === 'result' && m.subtype === 'success' && !m.is_error) text = m.result.trim()
+    const text = await drivers.claude.once({ system: RULES, prompt: `Names in use: ${names.join(', ')}\nCommon terms: ${TERMS}\n\n<dictated>\n${said}\n</dictated>`, title: 'Dictation', stop })
     if (text === undefined) throw new Error('no result')
     return { text: plausible(said, text) ? text : said }
   } catch (e) { console.error('dictation:', e instanceof Error ? e.message : e); throw new Problem('Claude could not check the wording. It stays as it was heard.', 502) } finally { clearTimeout(timer); busy-- }

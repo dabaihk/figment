@@ -1,6 +1,6 @@
 // How a new project gets its crew. A questionnaire picks from templates and makes a setup of them, which costs nothing. Pip, the
 // quartermaster, is there for what a form cannot know, uses the same templates, and like every agent can only propose.
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { one } from './db.ts'
 import { faces } from './faces.ts'

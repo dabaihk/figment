@@ -1,96 +1,92 @@
-// The thread layer: one thread is one Claude Code session. A thread is either driven from here (a live SDK query),
+// The thread layer: one thread is one session of the program behind a driver. A thread is either driven from here,
 // open in another program such as the desktop app (then it is followed read-only), or at rest on disk.
-import { query, renameSession, type Options, type PermissionResult, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { cpus, freemem, totalmem } from 'node:os'
 import { EventEmitter } from 'node:events'
-import { join, sep } from 'node:path'
-import { childEnv, config } from './config.ts'
+import { dirname, join, sep } from 'node:path'
+import { config } from './config.ts'
 import { all, insert, one, run, setSetting, setting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
 import { projectOf } from './projects.ts'
 import { questionIn } from './question.ts'
-import { endAll, hasJobs, launch, stillRunning } from './processes.ts'
-import { externals, fileOf, Items, listFiles, parseLines, readBack, readFrom, toItems, type External, type Item } from './transcripts.ts'
+import { endAll, hasJobs, stillRunning } from './processes.ts'
+import { driverOf, drivers, type Backend } from './drivers/index.ts'
+import { Items, type Answer, type Event, type External, type Job, type Mode, type Op, type Question, type Reason, type Session, type SessionFile, type Setup } from './drivers/driver.ts'
+import type { Tool } from './tool.ts'
 
-export type Op = ['put', Item] | ['del', string] | ['delta', string, string, Item['kind']]
 export type Ask = {
   id: string; kind: 'permission' | 'question' | 'plan' | 'help'; tool: string; input: any; title?: string; description?: string
   reason?: string; canAlways: boolean; at: number; thread: string; /** The terminal opened for it. */ term?: string
 }
-type PendingAsk = Ask & { suggestions?: any[]; resolve: (r: PermissionResult) => void }
-export type Mode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
+type PendingAsk = Ask & { resolve: (a: Answer) => void }
 export type TurnResult = {
-  ok: boolean; text: string; error: string; cost: number; turns: number; tokensIn: number; tokensOut: number; background: number; interrupted: boolean
+  ok: boolean; text: string; error: string; cost: number; turns: number; tokensIn: number; tokensOut: number; background: number; interrupted: boolean; reason?: Reason
 }
 export class Problem extends Error { status: number; constructor(message: string, status = 400) { super(message); this.status = status } }
 
-/** Closed to Claude's file tools. This guards against mistakes: a session that may run commands is root and can go round it. */
-const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...['//etc/figment*/**', '//etc/lonevoyager/**', '//var/lib/figment/**', '//var/lib/figment2/**', '//var/lib/lonevoyager/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`]), ...['//opt/figment*/**', '//opt/lonevoyager/**'].map(p => `Edit(${p})`), 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`, `Edit(/${config.plugins}/**)`]
 const HELP = 'ask_for_help'
 export const MODES: Mode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
-class Inbox implements AsyncIterable<SDKUserMessage> {
-  private waiting: SDKUserMessage[] = []
-  private wake?: () => void
-  private closed = false
-  push(m: SDKUserMessage) { this.waiting.push(m); this.wake?.() }
-  close() { this.closed = true; this.wake?.() }
-  async *[Symbol.asyncIterator]() {
-    for (;;) {
-      while (this.waiting.length) yield this.waiting.shift()!
-      if (this.closed) return
-      await new Promise<void>(r => { this.wake = r })
-    }
-  }
-}
-
 export type StartOptions = {
   cwd: string; prompt: string; images?: string[]; title?: string; model?: string; effort?: string; mode?: Mode
+  /** The program behind it, for its whole life. */
+  backend?: Backend
   agentId?: string; taskId?: number; append?: string; budget?: number; allow?: string[]; id?: string; human?: boolean; project?: string
 }
 /** Who a message comes from. Only what the person typed is marked as theirs; `chain` counts the automatic steps that led here. */
 export type From = { human?: boolean; chain?: number; lead?: string }
 /** Set by the team layer: the tools every thread gets for working with tasks, agents and reports. */
-export const extensions: { mcp?: (t: Thread) => Record<string, any>; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; /** What a session is told about itself, when nobody said so at its start. */ append?: (t: Thread) => string | undefined; listening: (type: string) => boolean } = { listening: () => false }
+export const extensions: { tools?: (t: Thread) => Tool[]; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; /** What a session is told about itself, when nobody said so at its start. */ append?: (t: Thread) => string | undefined; listening: (type: string) => boolean } = { listening: () => false }
 
 // ---------------------------------------------------------------- trust
 const under = (p: string, r: string) => p === r || p.startsWith(r + sep)
 /** Does the folder bring settings that can run things, and has the person agreed to them? Work done there before with Claude Code counts. */
-export function trustOf(cwd: string) {
-  const brings = ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'].filter(f => existsSync(join(cwd, f)))
+export function trustOf(cwd: string, backend: Backend = 'claude') {
+  const driver = drivers[backend], from = [cwd]
+  if (driver.climbs) for (let d = cwd; !existsSync(join(d, '.git')) && dirname(d) !== d;) from.push(d = dirname(d))
+  const brings = from.flatMap(d => driver.brings.map(f => join(d, f)).filter(f => existsSync(f)).map(f => d === cwd ? f.slice(cwd.length + 1) : f))
   const mine = new Set(all('select id from threads where mine=1').map(r => r.id))
-  const trusted = !brings.length || setting<string[]>('trusted', []).some(r => under(cwd, r)) || under(cwd, config.worktrees) || listFiles().some(f => f.cwd === cwd && !mine.has(f.id))
+  const trusted = !brings.length || setting<string[]>('trusted', []).some(r => under(cwd, r)) || (backend === 'claude' && (under(cwd, config.worktrees) || driver.sessions().some(f => f.cwd === cwd && !mine.has(f.id))))
   return { trusted, brings }
 }
 export const trust = (cwd: string) => setSetting('trusted', [...new Set([...setting<string[]>('trusted', []), cwd])])
+
+/** The program behind a session. One that was never opened here belongs to Claude Code. */
+export const driverFor = (id: string) => driverOf(one('select backend from threads where id=?', id)?.backend)
+export const sessions = (): SessionFile[] => Object.values(drivers).flatMap(d => d.sessions())
+const externals = () => new Map(Object.values(drivers).flatMap(d => [...d.externals()]))
+/** Only programs outside of Figment that Claude Code knows of can have a session open. */
+const appName = (app: string) => drivers.claude.appName(app)
 
 /** It was dealt with: answered, put away, or taken up in another program. */
 export function needless(id: string) { if (Number(run(`update threads set needs='' where id=? and needs<>''`, id).changes)) changed('attention') }
 let external = new Map<string, External>()
 export const externalOf = (id: string) => external.get(id)
 const threads = new Map<string, Thread>()
-/** Background work that is a part of Claude itself and ends with it. The rest are programs of their own. */
-const INSIDE = /agent|workflow|mcp|teammate/
 let leaving = false
-export const liveThreads = () => [...threads.values()].filter(t => t.q)
+export const liveThreads = () => [...threads.values()].filter(t => t.session)
 export const pendingAsks = (): Ask[] => [...threads.values()].flatMap(t => t.publicAsks())
 
+/** What a driver says no to is meant for the person. */
+const refused = (e: Error): never => { throw e instanceof Problem ? e : new Problem(e.message, 409) }
+/** Models and limits belong to a program. Claude's have the plain name. */
+const own = (key: string, backend: Backend) => backend === 'claude' ? key : `${key}:${backend}`
 export class Thread extends EventEmitter {
   state: 'rest' | 'starting' | 'running' | 'waiting' | 'ready' = 'rest'
   items = new Items()
-  q?: Query
+  /** The running program, while there is one. */
+  session?: Session
   asks = new Map<string, PendingAsk>()
-  background: { id: string; label: string; kind: string }[] = []
+  background: Job[] = []
   model = ''; effort = ''; mode: Mode = 'default'; cwd = ''
   context = { used: 0, max: 0 }
   retry = ''
   viewers = 0
   /** What this turn said it needs from the person, and whether the person started it. */
   need = ''; human = false
-  chain?: number; made = 0; sides = 0; private notes = 0
+  chain?: number; made = 0; sides = 0
   /** Jobs from before a restart. Claude takes them for stopped. */
   private outlived: ReturnType<typeof stillRunning> = []
   /** Dollars this thread has cost since it was opened. */
@@ -99,44 +95,44 @@ export class Thread extends EventEmitter {
   agentId?: string; taskId?: number; append?: string; budget?: number; allow: string[] = []
   /** The project it was started in. A session from elsewhere goes by its folder. */
   home = ''
+  backend: Backend = 'claude'; /** The program's own id for it, where that is another one. */ native = ''
+  get driver() { return drivers[this.backend] }
   get project() { return this.home || projectOf(this.cwd) }
-  private inbox?: Inbox
-  private streaming: { message: string; ids: Map<number, string>; done: Set<string> } = { message: '', ids: new Map(), done: new Set() }
-  private at = 0; private costSeen = 0; private touched = Date.now()
+  private at = 0; private touched = Date.now()
   private watcher?: FSWatcher; private poll?: NodeJS.Timeout
-  private interrupted = false; private loaded = false; private stderr = ''
-  private pumping?: Promise<void>; private closing?: Promise<void>
+  private interrupted = false; private loaded = false
+  private closing?: Promise<void>
   id: string
   constructor(id: string) {
     super(); this.id = id
     const r = one('select * from threads where id=?', id)
-    if (r) Object.assign(this, { cwd: r.cwd, model: r.model, effort: r.effort, mode: r.mode, agentId: r.agent_id ?? undefined, taskId: r.task_id ?? undefined, home: r.project })
+    if (r) Object.assign(this, { cwd: r.cwd, model: r.model, effort: r.effort, mode: r.mode, agentId: r.agent_id ?? undefined, taskId: r.task_id ?? undefined, home: r.project, backend: r.backend, native: r.native_id })
   }
 
   // ---- reading
   load() {
     if (this.loaded) return
     this.loaded = true
-    const file = fileOf(this.id)
+    const file = this.driver.fileOf(this.id)
     if (!file) return
-    const r = readBack(file)
+    const r = this.driver.back(file)
     for (const i of r.items) this.items.put(i)
     this.start = r.start; this.at = r.end
-    this.cwd ||= listFiles().find(f => f.id === this.id)?.cwd ?? config.defaultCwd
+    this.cwd ||= this.driver.sessions().find(f => f.id === this.id)?.cwd ?? config.defaultCwd
     const last = [...this.items.list].reverse().find(i => i.meta?.context)
     if (last) this.context.used = last.meta!.context
   }
   /** While nothing here drives the thread, its file may still grow: another program has it open. */
   follow() {
-    if (this.watcher || this.q) return
-    const file = fileOf(this.id)
+    if (this.watcher || this.session) return
+    const file = this.driver.fileOf(this.id)
     if (!file) return
     const read = () => {
-      if (this.q) return
+      if (this.session) return
       try {
-        const r = readFrom(file, this.at)
+        const r = this.driver.forward(file, this.at)
         this.at = r.end
-        if (r.text) this.ops(parseLines(r.text).map(i => ['put', i]))
+        this.ops(r.items.map(i => ['put', i]))
       } catch { /* file moved */ }
     }
     try { this.watcher = watch(file, () => { this.poll ??= setTimeout(() => { this.poll = undefined; read() }, 150) }) } catch { /* no inotify watch left */ }
@@ -166,82 +162,54 @@ export class Thread extends EventEmitter {
     this.announce()
   }
   announce() { this.emit('state'); changed('threads') }
-  publicAsks(): Ask[] { return [...this.asks.values()].map(({ resolve, suggestions, ...a }) => a) }
+  publicAsks(): Ask[] { return [...this.asks.values()].map(({ resolve, ...a }) => a) }
   view() {
     const ext = externalOf(this.id)
     return {
       id: this.id, state: this.state, model: this.model, effort: this.effort, mode: this.mode, cwd: this.cwd, asks: this.publicAsks(),
-      branches: all('select id, title, branch, parent_at at, merged_at merged, archived, created_at from threads where parent_id=? order by created_at', this.id).map(b => ({ ...b, state: threads.get(b.id)?.q ? threads.get(b.id)!.state : 'rest' })),
-      background: this.background, context: this.context, retry: this.retry, agentId: this.agentId, taskId: this.taskId, live: !!this.q,
-      external: ext && !this.q ? ext : null, queue: all('select id, text, images from queue where thread_id=? order by position', this.id).map(r => ({ ...r, images: JSON.parse(r.images).length })),
+      branches: all('select id, title, branch, parent_at at, merged_at merged, archived, created_at from threads where parent_id=? order by created_at', this.id).map(b => ({ ...b, state: threads.get(b.id)?.session ? threads.get(b.id)!.state : 'rest' })),
+      background: this.background.map(({ own, ...b }) => b), context: this.context, retry: this.retry, agentId: this.agentId, taskId: this.taskId, live: !!this.session,
+      external: ext && !this.session ? ext : null, queue: all('select id, text, images from queue where thread_id=? order by position', this.id).map(r => ({ ...r, images: JSON.parse(r.images).length })),
     }
   }
 
   // ---- driving
-  private async open(resume: boolean) {
-    if (this.q) return
+  private opening?: Promise<void>
+  /** Only one start at a time: whoever comes meanwhile waits for the same one. */
+  private open(resume: boolean) { return this.session ? Promise.resolve() : this.opening ??= this.begin(resume).finally(() => { this.opening = undefined }) }
+  private async begin(resume: boolean) {
     if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await this.closing
+    await this.driver.prepare().catch(refused)
+    if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await makeRoom()
     const ext = externalOf(this.id)
     if (resume && ext) throw new Problem(`This session is open in ${appName(ext.app)}. Close it there, or fork it to continue here.`, 409)
     this.load(); this.unfollow()
     if (!existsSync(this.cwd)) throw new Problem(`The folder ${this.cwd} no longer exists.`)
     this.set('starting')
-    this.stderr = ''; this.costSeen = 0; this.notes = 0; this.outlived = resume ? stillRunning(this.id) : []
-    const inbox = (this.inbox = new Inbox())
-    const hook = (name: string) => [{ hooks: [async (input: any) => { this.hook(name, input); return {} }] }]
-    const plugins = extensions.plugins?.(this) ?? []
-    const options: Options = {
-      cwd: this.cwd, ...(resume ? { resume: this.id } : { sessionId: this.id }),
-      pathToClaudeCodeExecutable: config.claudePath || undefined,
-      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', /* the captain may take hours to help */ CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: '100000000' }),
-      model: this.model || undefined, effort: (this.effort || undefined) as any, permissionMode: this.mode as any,
-      systemPrompt: { type: 'preset', preset: 'claude_code', append: this.append ?? extensions.append?.(this) } as any,
-      // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
-      settingSources: trustOf(this.cwd).trusted ? ['user', 'project', 'local'] : ['user'], includePartialMessages: true, enableFileCheckpointing: true, agentProgressSummaries: true,
-      thinking: { type: 'adaptive', display: 'summarized' }, maxBudgetUsd: this.budget || undefined,
-      plugins: plugins.map(p => ({ type: 'local' as const, path: p.path })),
-      allowedTools: ['mcp__crew', ...plugins.flatMap(p => [`Read(/${p.path}/**)`, ...p.skills.map(s => `Skill(${s})`)]), ...this.allow], disallowedTools: FORBIDDEN,
-      mcpServers: extensions.mcp?.(this),
-      canUseTool: (tool, input, o) => this.ask(tool, input, o),
-      hooks: Object.fromEntries(['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Notification', 'PreCompact'].map(n => [n, hook(n)])),
-      spawnClaudeCodeProcess: o => launch(this.id, o, d => { this.stderr = (this.stderr + d).slice(-4000) }),
-    }
-    const q = (this.q = query({ prompt: inbox, options }))
-    this.pumping = this.pump(q)
-    void this.introduce(q)
+    this.outlived = resume ? stillRunning(this.id) : []
+    const session: Session = (this.session = this.launch({
+      id: this.id, native: this.native, resume, cwd: this.cwd, trusted: trustOf(this.cwd, this.backend).trusted, model: this.model, effort: this.effort, mode: this.mode, budget: this.budget,
+      append: this.append ?? extensions.append?.(this), tools: extensions.tools?.(this) ?? [], plugins: this.driver.can.plugins ? extensions.plugins?.(this) ?? [] : [], allow: this.allow,
+    }, e => this.hear(e, session)))
   }
-  private async introduce(q: Query) {
-    try {
-      const init = await q.initializationResult()
-      if (init.models?.length) setSetting('models', init.models)
-      if (init.commands?.length) { setSetting(`commands:${this.cwd}`, init.commands); this.emit('state') }
-    } catch { /* the pump reports a failed start */ }
-  }
+  private launch(s: Setup, on: (e: Event) => void) { try { return this.driver.open(s, on) } catch (e: any) { this.set('rest'); return refused(e) } }
   private hook(name: string, input: any) {
     const type = `hook.${name}`
     if (!extensions.listening(type)) return
     emit(type, `${name}${input.tool_name ? ` · ${input.tool_name}` : ''}`, { tool: input.tool_name, input: JSON.stringify(input.tool_input ?? '').slice(0, 2000), agent: this.agentId, thread: this.id, cwd: this.cwd, project: this.project }, this.id)
   }
-  private async pump(q: Query) {
-    let failure = ''
-    try { for await (const m of q) { if (this.q !== q) break; this.take(m as any) } } catch (e: any) {
-      await new Promise(r => setTimeout(r, 100)); const why = this.stderr.trim().split('\n').slice(-3).join('\n') // its last words may arrive after it
-      failure = String(e?.message ?? e) + (why ? `\n${why}` : '')
-    }
-    if (this.q !== q || leaving) return // closed on purpose
-    this.release(failure)
-  }
   /** The process is gone or on its way out: settle whatever still waits for it. */
   private release(failure: string) {
-    this.q = undefined; this.inbox = undefined
-    for (const a of this.asks.values()) a.resolve({ behavior: 'deny', message: 'The session ended.' })
+    const said = this.session?.lastWords() ?? ''
+    this.session = undefined
+    for (const a of this.asks.values()) a.resolve({ yes: false, why: 'The session ended.' })
     this.asks.clear(); this.background = []
     const busy = this.state === 'running' || this.state === 'waiting' || this.state === 'starting', interrupted = this.interrupted
     this.interrupted = false; this.retry = ''
     if (failure || busy) {
-      const text = failure || this.stderr.trim().split('\n').pop() || 'The session ended before the turn finished.'
+      const text = failure || said.trim().split('\n').pop() || 'The session ended before the turn finished.'
       if (!interrupted) this.ops([['put', { id: randomUUID(), kind: 'notice', tone: 'error', ts: Date.now(), text }]])
       if (busy) this.emit('turn', { ok: false, text: '', error: text, cost: 0, turns: 0, tokensIn: 0, tokensOut: 0, background: 0, interrupted } satisfies TurnResult)
     }
@@ -249,120 +217,95 @@ export class Thread extends EventEmitter {
     if (!this.closing) this.settle()
   }
   private settle() {
-    if (this.q) return
-    try { const f = fileOf(this.id); if (f) this.at = statSync(f).size } catch { /* never written */ }
+    if (this.session) return
+    try { const f = this.driver.fileOf(this.id); if (f) this.at = statSync(f).size } catch { /* never written */ }
     if (this.viewers) this.follow()
   }
 
-  private take(m: any) {
-    this.touched = Date.now()
-    if (m.type === 'stream_event') { if (!m.parent_tool_use_id) this.stream(m.event); return }
-    if (m.type === 'assistant') {
-      if (!m.parent_tool_use_id && this.state !== 'waiting') this.set('running')
-      const ops: Op[] = []
-      if (!m.parent_tool_use_id && m.message.id === this.streaming.message) {
-        for (const b of m.message.content) {
-          const kind = b.type === 'tool_use' ? 'tool' : b.type
-          const hit = [...this.streaming.ids.values()].find(id => !this.streaming.done.has(id) && this.items.get(id)?.kind === kind)
-          if (hit) { this.streaming.done.add(hit); ops.push(['del', hit]) }
-        }
+  private hear(e: Event, from: Session) {
+    // These count whenever they come, also on its way out.
+    if (e.type === 'hook') return this.hook(e.name, e.input)
+    if (e.type === 'ask') return this.ask(e.question, e.answer)
+    if (e.type === 'models') return setSetting(own('models', this.backend), e.models)
+    if (e.type === 'native') { this.native = e.id; return this.save({ native_id: e.id }) }
+    if (e.type === 'commands') { setSetting(`commands:${this.cwd}`, e.commands); this.emit('state'); return }
+    if (this.session !== from) return // closed on purpose
+    switch (e.type) {
+      case 'alive': this.touched = Date.now(); return
+      case 'ready': this.context.max = e.max; this.save({}); if (this.state === 'starting') this.set('ready'); return
+      case 'working': if (this.state !== 'waiting') this.set('running'); if (e.fresh && this.retry) { this.retry = ''; this.emit('state') } return
+      case 'items': for (const o of e.ops) if (o[0] === 'put' && o[1].meta?.context) this.context.used = o[1].meta.context; this.ops(e.ops); return
+      case 'progress': {
+        const i = this.items.get(e.id)
+        if (i && e.meta) this.ops([['put', { ...i, meta: { ...i.meta, ...e.meta } }]])
+        else if (i?.tool) this.ops([['put', { ...i, tool: { ...i.tool, elapsed: e.elapsed } }]])
+        return
       }
-      for (const i of toItems(m)) { ops.push(['put', i]); if (i.meta?.context) this.context.used = i.meta.context }
-      this.ops(ops)
-      return
-    }
-    if (m.type === 'user') { if (!m.isReplay) this.ops(toItems(m).map(i => ['put', i])); return }
-    if (m.type === 'tool_progress') { const i = this.items.get(m.tool_use_id); if (i?.tool) this.ops([['put', { ...i, tool: { ...i.tool, elapsed: m.elapsed_time_seconds } }]]); return }
-    if (m.type === 'rate_limit_event') { const l = setting<any>('limits', {}); l[m.rate_limit_info.rateLimitType ?? 'other'] = { ...m.rate_limit_info, at: Date.now() }; setSetting('limits', l); changed('account'); return }
-    // A note is answered with an empty result of its own, and so is word of a job from before a restart. Neither is a turn.
-    if (m.type === 'result' && !m.num_turns && !m.is_error) { if (m.origin?.kind === 'task-notification') return; if (this.notes) { this.notes--; return } }
-    if (m.type === 'result') return this.finish(m)
-    if (m.type !== 'system') return
-    if (m.subtype === 'init') { this.model ||= ''; this.context.max = /haiku-4/.test(m.model) ? 200_000 : 1_000_000; this.save({}); if (this.state === 'starting') this.set('ready') }
-    else if (m.subtype === 'status') { if (m.permissionMode && m.permissionMode !== this.mode) { this.mode = m.permissionMode; this.save({ mode: this.mode }); this.emit('state') } this.retry = m.status === 'compacting' ? 'Summarising earlier messages' : ''; this.emit('state') }
-    else if (m.subtype === 'background_tasks_changed') { this.background = m.tasks.filter((t: any) => !t.ambient).map((t: any) => ({ id: t.task_id, label: t.description, kind: t.task_type })); hasJobs(this.id, this.jobs()); this.emit('state') }
-    else if (m.subtype === 'api_retry') { this.retry = `Waiting to retry (${m.attempt} of ${m.max_retries})`; this.emit('state') }
-    else if (m.subtype === 'task_progress' && m.tool_use_id) { const i = this.items.get(m.tool_use_id); if (i) this.ops([['put', { ...i, meta: { ...i.meta, progress: m.summary ?? m.description, tools: m.usage?.tool_uses, tokens: m.usage?.total_tokens } }]]) }
-    else this.ops(toItems(m).map(i => ['put', i]))
-  }
-  private stream(e: any) {
-    const s = this.streaming
-    if (e.type === 'message_start') { if (this.state !== 'waiting') this.set('running'); if (this.retry) { this.retry = ''; this.emit('state') } this.streaming = { message: e.message.id, ids: new Map(), done: new Set() } }
-    else if (e.type === 'content_block_start') {
-      const b = e.content_block, kind = b.type === 'text' ? 'text' : b.type === 'thinking' ? 'thinking' : b.type === 'tool_use' ? 'tool' : ''
-      if (!kind) return
-      const id = `live:${s.message}:${e.index}`
-      s.ids.set(e.index, id)
-      this.ops([['put', { id, kind: kind as Item['kind'], ts: Date.now(), live: true, text: '', ...(kind === 'tool' ? { tool: { name: b.name, input: {} } } : {}) }]])
-    } else if (e.type === 'content_block_delta') {
-      const id = s.ids.get(e.index), t = e.delta.text ?? e.delta.thinking
-      if (id && t) this.ops([['delta', id, t, e.delta.text ? 'text' : 'thinking']])
+      case 'result': return this.finish(e)
+      case 'status': if (e.mode && e.mode !== this.mode) { this.mode = e.mode; this.save({ mode: this.mode }); this.emit('state') } this.retry = e.compacting ? 'Summarising earlier messages' : ''; this.emit('state'); return
+      case 'retry': this.retry = `Waiting to retry (${e.attempt} of ${e.of})`; this.emit('state'); return
+      case 'jobs': this.background = e.jobs; hasJobs(this.id, this.jobs()); this.emit('state'); return
+      case 'limit': { const key = own('limits', this.backend), l = setting<any>(key, {}); l[e.name] = { ...e.info, at: Date.now() }; setSetting(key, l); changed('account'); return }
+      case 'end': if (!leaving) this.release(e.failure)
     }
   }
-  private finish(m: any) {
-    const cost = Math.max(0, (m.total_cost_usd ?? 0) - this.costSeen)
-    this.costSeen = m.total_cost_usd ?? this.costSeen; this.spent += cost
-    // Anything still streaming was cut off.
-    this.ops([...this.streaming.ids.values()].filter(id => this.items.get(id)?.live).map(id => ['del', id]))
-    const u = m.usage ?? {}
-    const failed = m.is_error || m.subtype !== 'success'
-    const text = m.subtype === 'success' ? m.result ?? '' : ''
-    const error = failed ? (m.errors?.join('\n') || m.result || m.subtype.replaceAll('_', ' ')) : ''
+  private finish(e: Extract<Event, { type: 'result' }>) {
+    const { text, error, cost, turns, tokensIn, tokensOut } = e, failed = !e.ok
+    this.spent += cost
     const seen = this.items.list.slice(-3).some(i => i.text && error && i.text.includes(error.slice(0, 80)))
-    if (failed && error && !this.interrupted && !seen) this.ops([['put', { id: m.uuid, kind: 'notice', tone: 'error', ts: Date.now(), text: error }]])
-    this.ops([['put', { id: `${m.uuid}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: m.duration_ms, turns: m.num_turns } }]])
+    if (failed && error && !this.interrupted && !seen) this.ops([['put', { id: e.id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }]])
+    this.ops([['put', { id: `${e.id}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: e.ms, turns } }]])
     run('update threads set cost=cost+?, active_at=?, unread=? where id=?', cost, Date.now(), this.viewers ? 0 : 1, this.id)
     if (leaving) return // cut off by the restart: the next start takes it up again
-    const result: TurnResult = { ok: !failed, text, error, cost, turns: m.num_turns ?? 0, tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), tokensOut: u.output_tokens ?? 0, background: this.background.length, interrupted: this.interrupted }
+    const result: TurnResult = { ok: e.ok, text, error, cost, turns, tokensIn, tokensOut, background: this.background.length, interrupted: this.interrupted, reason: e.reason }
     // It stands still until the person answers, also when nothing but its last words say so.
     const need = failed ? '' : this.need || (this.human ? questionIn(text) : '')
     this.need = ''
     if (need) { run('update threads set needs=?, needs_at=? where id=?', need, Date.now(), this.id); changed('attention') }
     // Nobody waits for help any more once the turn is over.
-    for (const a of [...this.asks.values()]) if (a.kind === 'help') a.resolve({ behavior: 'deny', message: 'The turn ended.' })
+    for (const a of [...this.asks.values()]) if (a.kind === 'help') a.resolve({ yes: false, why: 'The turn ended.' })
     this.interrupted = false; this.retry = ''
     this.set('ready')
     if (!this.agentId && this.chain !== undefined) extensions.spent?.(cost)
     if (!this.agentId) emit('thread.finished', `${this.title()} finished a turn`, { thread: this.id, project: this.project, ok: result.ok, text: text.slice(0, 1500), ...(this.chain !== undefined ? { depth: this.chain } : {}) }, this.id)
     this.emit('turn', result)
-    void this.q?.getContextUsage().then(c => { this.context = { used: c.totalTokens, max: c.rawMaxTokens || c.maxTokens }; this.emit('state') }).catch(() => {})
+    void this.session?.usage().then(c => { this.context = c; this.emit('state') }).catch(() => {})
     this.next()
   }
 
-  private ask(tool: string, input: any, o: any): Promise<PermissionResult> {
-    return new Promise(resolve => {
-      const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : tool === HELP ? 'help' : 'permission'
-      const id = o.requestId ?? randomUUID()
-      const done = (r: PermissionResult) => {
-        if (!this.asks.delete(id)) return
-        resolve(r)
-        this.set(this.asks.size ? 'waiting' : 'running'); this.announce(); changed('asks')
-      }
-      this.asks.set(id, { id, kind, tool, input, title: o.title, description: o.description, reason: o.decisionReason, canAlways: !!o.suggestions?.length && !o.suppressAlwaysAllowRule, suggestions: o.suggestions, at: Date.now(), thread: this.id, resolve: done })
-      o.signal?.addEventListener('abort', () => done({ behavior: 'deny', message: 'Stopped.' }))
-      this.set('waiting'); this.announce(); changed('asks')
-      emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : kind === 'help' ? `${this.title()} needs a hand` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
-    })
+  private ask(q: Question, answer: (a: Answer) => void) {
+    const { signal, ...rest } = q, { kind, tool } = q, id = q.id ?? randomUUID()
+    const done = (a: Answer) => {
+      if (!this.asks.delete(id)) return
+      answer(a)
+      this.set(this.asks.size ? 'waiting' : 'running'); this.announce(); changed('asks')
+    }
+    this.asks.set(id, { ...rest, id, at: Date.now(), thread: this.id, resolve: done })
+    signal?.addEventListener('abort', () => done({ yes: false, why: 'Stopped.' }))
+    this.set('waiting'); this.announce(); changed('asks')
+    emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : kind === 'help' ? `${this.title()} needs a hand` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
   }
+  /** Asks for Figment itself, not for the program. */
+  private asking(q: Question) { return new Promise<Answer>(done => this.ask(q, done)) }
   /** Something only the person can do. It stands still until they did it, or said that they will not. */
-  async help(input: { need: string; why: string; command?: string }, signal?: AbortSignal) { const r = await this.ask(HELP, input, { signal }); return r.behavior === 'allow' ? { done: true, words: String(r.updatedInput?.said ?? '') } : { done: false, words: r.message } }
+  async help(input: { need: string; why: string; command?: string }, signal?: AbortSignal) { const a = await this.asking({ kind: 'help', tool: HELP, input, canAlways: false, signal }); return a.yes ? { done: true, words: String(a.input?.said ?? '') } : { done: false, words: a.why } }
   /** Asks the person for a yes to something Figment itself will carry out. */
-  async consent(tool: string, input: any, title: string, description: string, signal?: AbortSignal) { const r = await this.ask(tool, input, { title, description, signal }); return r.behavior === 'allow' ? { yes: true, words: '' } : { yes: false, words: r.message } }
+  async consent(tool: string, input: any, title: string, description: string, signal?: AbortSignal) { const a = await this.asking({ kind: 'permission', tool, input, title, description, canAlways: false, signal }); return { yes: a.yes, words: a.yes ? '' : a.why } }
   answer(askId: string, a: { decision: 'allow' | 'always' | 'deny'; message?: string; answers?: Record<string, string>; mode?: Mode }) {
     const ask = this.asks.get(askId)
     if (!ask) throw new Problem('That request was already answered.', 409)
-    if (a.decision === 'deny') return ask.resolve({ behavior: 'deny', message: a.message?.trim() || (ask.kind === 'plan' ? 'The user wants the plan changed. Ask what to change.' : ask.kind === 'help' ? 'They gave no reason.' : 'The user declined this. Do not retry it as it is.') })
-    if (ask.kind === 'question') return ask.resolve({ behavior: 'allow', updatedInput: { ...ask.input, answers: a.answers ?? {} } })
-    if (ask.kind === 'help') return ask.resolve({ behavior: 'allow', updatedInput: { said: a.message?.trim() ?? '' } })
+    if (a.decision === 'deny') return ask.resolve({ yes: false, why: a.message?.trim() || (ask.kind === 'plan' ? 'The user wants the plan changed. Ask what to change.' : ask.kind === 'help' ? 'They gave no reason.' : 'The user declined this. Do not retry it as it is.') })
+    if (ask.kind === 'question') return ask.resolve({ yes: true, input: { ...ask.input, answers: a.answers ?? {} } })
+    if (ask.kind === 'help') return ask.resolve({ yes: true, input: { said: a.message?.trim() ?? '' } })
     const mode = a.mode && MODES.includes(a.mode) ? a.mode : ask.kind === 'plan' ? 'acceptEdits' : undefined
     if (mode) { this.mode = mode; this.save({ mode }) }
-    ask.resolve({ behavior: 'allow', updatedInput: ask.input, updatedPermissions: [...(a.decision === 'always' ? (ask.suggestions ?? []).map(s => ({ ...s, destination: 'session' })) : []), ...(mode ? [{ type: 'setMode', mode, destination: 'session' } as any] : [])] })
+    ask.resolve({ yes: true, input: ask.input, always: a.decision === 'always', mode })
   }
 
-  title() { return one('select title from threads where id=?', this.id)?.title || listFiles().find(f => f.id === this.id)?.title || 'A session' }
+  title() { return one('select title from threads where id=?', this.id)?.title || this.driver.sessions().find(f => f.id === this.id)?.title || 'A session' }
   private save(patch: Record<string, any>) {
     const now = Date.now()
-    if (!one('select id from threads where id=?', this.id)) insert('threads', { id: this.id, cwd: this.cwd, model: this.model, effort: this.effort, mode: this.mode, agent_id: this.agentId, task_id: this.taskId, project: this.home, mine: 1, created_at: now, active_at: now, ...patch })
+    if (!one('select id from threads where id=?', this.id)) insert('threads', { id: this.id, cwd: this.cwd, model: this.model, effort: this.effort, mode: this.mode, agent_id: this.agentId, task_id: this.taskId, project: this.home, backend: this.backend, native_id: this.native, mine: 1, created_at: now, active_at: now, ...patch })
     else update('threads', 'id', this.id, { mine: 1, active_at: now, ...patch })
     changed('threads')
   }
@@ -377,7 +320,7 @@ export class Thread extends EventEmitter {
       this.emit('state'); return
     }
     if (busy && how === 'stop') await this.stop()
-    if (!this.q) await this.open(!!fileOf(this.id))
+    if (!this.session) await this.open(!!this.driver.fileOf(this.id))
     this.push(text, images, busy && how === 'steer', from)
   }
   private push(text: string, images: string[], steer: boolean, from: From) {
@@ -385,73 +328,68 @@ export class Thread extends EventEmitter {
     if (!steer) { this.human = !!from.human; this.need = '' }
     needless(this.id)
     const uuid = randomUUID()
-    const content: any[] = images.map(d => { const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(d); if (!m) throw new Problem('Only PNG, JPEG, GIF and WebP images can be attached.'); return { type: 'image', source: { type: 'base64', media_type: m[1], data: m[2] } } })
-    if (this.outlived.length) content.push({ type: 'text', text: `<system-reminder>The program around this session was restarted. Background commands of yours outlived it and are still running, whatever a notification says about them: ${this.outlived.map(o => `${o.jobs.map(j => `"${j}"`).join(', ')} (process ${o.pids.join(', ')})`).join('; ')}. You will not be told when they end; look at their output file or process. Do not start them a second time.</system-reminder>` })
+    const texts: string[] = [], pictures = images.map(d => { const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(d); if (!m) throw new Problem('Only PNG, JPEG, GIF and WebP images can be attached.'); return { type: m[1], data: m[2] } })
+    if (this.outlived.length) texts.push(`<system-reminder>The program around this session was restarted. Background commands of yours outlived it and are still running, whatever a notification says about them: ${this.outlived.map(o => `${o.jobs.map(j => `"${j}"`).join(', ')} (process ${o.pids.join(', ')})`).join('; ')}. You will not be told when they end; look at their output file or process. Do not start them a second time.</system-reminder>`)
     this.outlived = []
-    if (from.lead) content.push({ type: 'text', text: from.lead })
-    if (text) content.push({ type: 'text', text })
-    this.inbox!.push({ type: 'user', uuid, parent_tool_use_id: null, message: { role: 'user', content }, priority: steer ? 'next' : undefined, ...(from.human ? { origin: { kind: 'human' } } : {}) } as any)
+    if (from.lead) texts.push(from.lead)
+    if (text) texts.push(text)
+    this.session!.send({ id: uuid, texts, images: pictures, steer, human: !!from.human })
     this.ops([['put', { id: uuid, kind: 'user', ts: Date.now(), text, images, meta: steer ? { steer: true } : undefined }]])
     this.save({}); this.set('running')
   }
   /** Adds what came of a branch, without starting a turn. */
   async note(from: string, title: string, text: string) {
-    if (!this.q) await this.open(!!fileOf(this.id))
-    const uuid = randomUUID(), message = { role: 'user', content: [{ type: 'text', text: `<side-chat id="${from}" title="${title.replace(/["<>\n]/g, ' ')}">\n${text.trim().replaceAll('</side-chat', '< /side-chat')}\n</side-chat>` }] }
-    this.notes++
-    this.inbox!.push({ type: 'user', uuid, parent_tool_use_id: null, message, shouldQuery: false } as any)
-    this.ops(toItems({ type: 'user', uuid, message }).map(i => ['put', i]))
+    if (!this.session) await this.open(!!this.driver.fileOf(this.id))
+    this.ops(this.session!.note({ id: randomUUID(), from, title, text }).map(i => ['put', i]))
     this.save({}); if (this.state === 'starting') this.set('ready')
   }
   private next() {
     const r = one('select * from queue where thread_id=? order by position limit 1', this.id)
-    if (!r || !this.q || this.state !== 'ready') return
+    if (!r || !this.session || this.state !== 'ready') return
     run('delete from queue where id=?', r.id)
     this.push(r.text, JSON.parse(r.images), false, { human: !!r.human, chain: r.chain >= 0 ? r.chain : undefined }); this.emit('state')
   }
   async stop() {
-    if (!this.q) return
+    if (!this.session) return
     this.interrupted = true
-    const q = this.q
+    const session = this.session
     const settled = new Promise<void>(r => { if (this.state === 'ready') r(); else { this.once('turn', () => r()); setTimeout(r, 8000) } })
-    for (const a of [...this.asks.values()]) a.resolve({ behavior: 'deny', message: 'Stopped by the user.', interrupt: true })
-    await q.interrupt().catch(() => {})
+    for (const a of [...this.asks.values()]) a.resolve({ yes: false, why: 'Stopped by the user.', interrupt: true })
+    await session.interrupt().catch(() => {})
     await settled
   }
-  /** Ends the Claude process. The transcript stays, so the thread can be continued later. */
+  /** Ends the program. Its record stays, so the thread can be continued later. */
   close(): Promise<void> {
-    const q = this.q
-    if (!q) return this.closing ?? Promise.resolve()
-    // Ending the input lets Claude write out its transcript and leave by itself; the kill is for when it does not.
-    const inbox = this.inbox, busy = this.state !== 'ready', timer = setTimeout(() => q.close(), busy ? 0 : 4000)
-    const closing = (this.closing = (this.pumping ?? Promise.resolve()).then(() => { clearTimeout(timer); if (this.closing === closing) this.closing = undefined; this.settle() }))
+    const session = this.session
+    if (!session) return this.closing ?? Promise.resolve()
+    const grace = this.state === 'ready' ? 4000 : 0
+    const closing = (this.closing = session.ended.then(() => { if (this.closing === closing) this.closing = undefined; this.settle() }))
     this.interrupted = true
     this.release('')
-    inbox?.close()
+    session.close(grace)
     return closing
   }
   async configure(p: { model?: string; effort?: string; mode?: Mode }) {
     if (p.mode && !MODES.includes(p.mode)) throw new Problem('Unknown permission mode.')
     if (p.effort && !EFFORTS.includes(p.effort)) throw new Problem('Unknown effort level.')
-    if (p.model !== undefined && p.model !== this.model) { await this.q?.setModel(p.model || undefined); this.model = p.model }
-    if (p.mode && p.mode !== this.mode) { await this.q?.setPermissionMode(p.mode as any); this.mode = p.mode }
-    if (p.effort !== undefined && p.effort !== this.effort) { await this.q?.applyFlagSettings({ effortLevel: p.effort || undefined } as any); this.effort = p.effort }
+    if (p.model !== undefined && p.model !== this.model) { await this.session?.configure({ model: p.model }); this.model = p.model }
+    if (p.mode && p.mode !== this.mode) { await this.session?.configure({ mode: p.mode }); this.mode = p.mode }
+    if (p.effort !== undefined && p.effort !== this.effort) { await this.session?.configure({ effort: p.effort }); this.effort = p.effort }
     this.save({ model: this.model, effort: this.effort, mode: this.mode }); this.emit('state')
   }
-  /** What it runs in the background as a program of its own, not as a part of Claude. */
-  jobs() { return this.background.filter(b => !INSIDE.test(b.kind)).map(b => b.label) }
-  idle(ms: number) { return this.q && this.state === 'ready' && !this.background.length && Date.now() - this.touched > ms }
+  /** What it runs in the background as a program of its own, not as a part of the session. */
+  jobs() { return this.background.filter(b => b.own).map(b => b.label) }
+  idle(ms: number) { return this.session && this.state === 'ready' && !this.background.length && Date.now() - this.touched > ms }
   lastTouched() { return this.touched }
 }
 /** On the way out: ends every session, and leaves the jobs they run in the background alone. */
 export async function leave() {
   leaving = true
   // An interrupt ends the command a session waits for, which would otherwise go on with nobody waiting.
-  const busy = liveThreads().filter(t => t.jobs().length && t.state !== 'ready').map(t => t.q!.interrupt().catch(() => {}))
+  const busy = liveThreads().filter(t => t.jobs().length && t.state !== 'ready').map(t => t.session!.interrupt().catch(() => {}))
   await Promise.race([Promise.all(busy), new Promise(r => setTimeout(r, 1500))])
   await endAll()
 }
-const appName = (a: string) => a.includes('desktop') ? 'the Claude desktop app' : a.includes('vscode') ? 'VS Code' : 'another Claude Code window'
 
 // ---------------------------------------------------------------- how much runs side by side
 export const freeMemory = () => { try { return Number(/MemAvailable:\s+(\d+)/.exec(readFileSync('/proc/meminfo', 'utf8'))![1]) * 1024 } catch { return freemem() } }
@@ -474,16 +412,16 @@ async function makeRoom() {
 export function thread(id: string): Thread {
   let t = threads.get(id)
   if (!t) {
-    if (!fileOf(id) && !one('select id from threads where id=?', id)) throw new Problem('That session does not exist.', 404)
+    if (!driverFor(id).fileOf(id) && !one('select id from threads where id=?', id)) throw new Problem('That session does not exist.', 404)
     threads.set(id, (t = new Thread(id)))
   }
   return t
 }
 export async function startThread(o: StartOptions): Promise<Thread> {
   const t = new Thread(o.id ?? randomUUID())
-  Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '' })
+  Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '', backend: o.backend ?? 'claude' })
   threads.set(t.id, t)
-  insert('threads', { id: t.id, title: o.title || o.prompt.trim().split('\n')[0].slice(0, 90), cwd: o.cwd, model: t.model, effort: t.effort, mode: t.mode, agent_id: o.agentId, task_id: o.taskId, project: t.home, mine: 1, created_at: Date.now(), active_at: Date.now() })
+  insert('threads', { id: t.id, title: o.title || o.prompt.trim().split('\n')[0].slice(0, 90), cwd: o.cwd, model: t.model, effort: t.effort, mode: t.mode, agent_id: o.agentId, task_id: o.taskId, project: t.home, backend: t.backend, mine: 1, created_at: Date.now(), active_at: Date.now() })
   try { await t.send(o.prompt, o.images, 'queue', { human: o.human }) } catch (e) { threads.delete(t.id); run('delete from threads where id=?', t.id); throw e }
   return t
 }
@@ -503,7 +441,7 @@ export async function rename(id: string, title: string) {
   const t = thread(id); t.load(); row(t)
   update('threads', 'id', id, { title })
   // A session another program holds is renamed here only: its file is that program's to write.
-  if (!externalOf(id) && fileOf(id)) await renameSession(id, title, { dir: t.cwd }).catch(() => {})
+  if (!externalOf(id) && driverFor(id).fileOf(id)) await t.driver.rename(id, title, t.cwd).catch(() => {})
   changed('threads')
 }
 function row(t: Thread) {
@@ -513,22 +451,22 @@ export function mark(id: string, p: { pinned?: boolean; archived?: boolean; unre
   const t = thread(id); if (!t.cwd) t.load(); row(t); update('threads', 'id', id, p); if (p.archived) needless(id); changed('threads')
 }
 /** For a session that may never have been opened here. */
-export const projectOfThread = (id: string, cwd?: string) => one('select project from threads where id=?', id)?.project || projectOf(cwd ?? listFiles().find(f => f.id === id)?.cwd ?? '')
+export const projectOfThread = (id: string, cwd?: string) => one('select project from threads where id=?', id)?.project || projectOf(cwd ?? sessions().find(f => f.id === id)?.cwd ?? '')
 export function listThreads(project?: string) {
   const rows = new Map(all('select * from threads').map(r => [r.id, r]))
   const mineOnly = (cwd: string) => !config.onlyRoots || [...config.roots, config.worktrees, config.projects].some(r => under(cwd, r))
-  const out = listFiles().filter(f => rows.has(f.id) || mineOnly(f.cwd ?? '')).map(f => {
+  const out = sessions().filter(f => rows.has(f.id) || mineOnly(f.cwd ?? '')).map(f => {
     const r = rows.get(f.id); rows.delete(f.id)
     const t = threads.get(f.id), ext = externalOf(f.id)
     return {
       id: f.id, project: r?.project || projectOf(f.cwd || r?.cwd || ''), title: r?.title || ext?.name || f.title || 'Untitled session', cwd: f.cwd || r?.cwd || '', branch: f.branch, model: t?.model || r?.model || f.model, size: f.size, last: f.last,
       active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, parentId: r?.parent_id ?? null, split: r?.branch ?? '', born: r?.created_at ?? 0, merged: !!r?.merged_at, cost: r?.cost ?? 0,
-      state: t?.q ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.q ? { status: ext.status, app: appName(ext.app) } : null,
+      state: t?.session ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.session ? { status: ext.status, app: appName(ext.app) } : null,
     }
   })
   for (const r of rows.values()) {
     const t = threads.get(r.id)
-    if (t?.q) out.push({ id: r.id, project: r.project || projectOf(r.cwd), title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
+    if (t?.session) out.push({ id: r.id, project: r.project || projectOf(r.cwd), title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
   }
   return out.filter(t => !project || t.project === project).sort((a, b) => b.active - a.active)
 }
@@ -554,7 +492,7 @@ export function watchSessions() {
   setInterval(look, 2500).unref()
   setInterval(() => {
     for (const t of liveThreads()) if (t.idle(config.idleMinutes * 60_000)) void t.close()
-    for (const [id, t] of threads) if (!t.q && !t.viewers && Date.now() - t.lastTouched() > 600_000) { t.unfollow(); threads.delete(id) }
+    for (const [id, t] of threads) if (!t.session && !t.viewers && Date.now() - t.lastTouched() > 600_000) { t.unfollow(); threads.delete(id) }
   }, 30_000).unref()
 }
 bus.setMaxListeners(200)

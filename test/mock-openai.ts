@@ -1,0 +1,56 @@
+// A stand-in for the Responses API of OpenAI, so that the real codex can be driven without an account. It answers from the
+// words of the last message. Nothing here is part of the service.
+import { createServer } from 'node:http'
+
+type Out = Record<string, any>
+let n = 0
+const call = (name: string, args: any, more: Out = {}): Out => ({ type: 'function_call', name, call_id: `c${++n}`, arguments: JSON.stringify(args), ...more })
+const say = (text: string): Out => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
+const textOf = (i: any) => (i.content ?? []).map((c: any) => c.text ?? '').join('\n')
+
+/** What the model does, by the words of the prompt: `run: cmd`, `outside: cmd`, `sneak: cmd` (without a reason), `patch: name`, `crew: tool {json}`. */
+function reply(input: any[]): Out[] {
+  let at = input.length - 1
+  while (at > 0 && !(input[at].type === 'message' && input[at].role === 'user' && !/^<(environment_context|permissions|user_instructions)/.test(textOf(input[at])))) at--
+  const prompt = textOf(input[at] ?? {}).trim(), after = input.slice(at + 1), results = after.filter(i => /_output$/.test(i.type)), last = results.at(-1)
+  const given = (r: any) => typeof r?.output === 'string' ? r.output : (r?.output ?? []).map((o: any) => o.text ?? '').join('\n')
+  if (last) return [say(`Result: ${given(last)}`)]
+  const m = /(?:^|\n)(run|outside|sneak|patch|crew): ([\s\S]*)$/.exec(prompt)
+  if (m?.[1] === 'run') return [call('exec_command', { cmd: m[2] })]
+  if (m?.[1] === 'outside') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'require_escalated', justification: 'It has to leave the sandbox.' })]
+  if (m?.[1] === 'sneak') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'require_escalated' })]
+  if (m?.[1] === 'patch') return [{ type: 'custom_tool_call', name: 'apply_patch', call_id: `c${++n}`, input: `*** Begin Patch\n*** Add File: ${m[2]}\n+hi\n*** End Patch\n` }]
+  if (m?.[1] === 'crew') { const [, name, args] = /^(\w+)\s*([\s\S]*)$/.exec(m[2])!; return [call(name, JSON.parse(args || '{}'), { namespace: 'crew' })] }
+  if (/count the turns/.test(prompt)) return [say(`I see ${input.filter(i => i.type === 'message' && i.role === 'user' && /turn|hello/i.test(textOf(i))).length} messages.`)]
+  return [say(`You said: ${prompt}`)]
+}
+
+export async function startOpenAI(port: number) {
+  /** Every request, for a test to look at. */
+  const requests: any[] = []
+  const server = createServer(async (q, r) => {
+    let raw = ''; for await (const d of q) raw += d
+    if (q.method !== 'POST' || !q.url!.endsWith('/responses')) { r.writeHead(404).end('{}'); return }
+    const body = JSON.parse(raw)
+    requests.push(body)
+    const now = textOf((body.input ?? []).filter((i: any) => i.type === 'message' && i.role === 'user').at(-1) ?? {})
+    if (/reach the limit/.test(now)) { r.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: Math.floor(Date.now() / 1000) + 3600 } })); return }
+    r.writeHead(200, { 'content-type': 'text/event-stream' })
+    const send = (type: string, v: any) => r.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...v })}\n\n`), id = `r${++n}`
+    send('response.created', { response: { id } })
+    // Slow enough to be steered or stopped.
+    const slow = /slowly/.test(now), wait = (ms: number) => new Promise(d => setTimeout(d, ms))
+    for (const [output_index, out] of reply(body.input ?? []).entries()) {
+      const item: Out = { id: `i${++n}`, ...out }
+      if (item.type === 'message') {
+        send('response.output_item.added', { output_index, item: { ...item, content: [] } })
+        for (const part of item.content[0].text.match(/[\s\S]{1,12}/g) ?? []) { if (slow) await wait(250); send('response.output_text.delta', { output_index, content_index: 0, item_id: item.id, delta: part }) }
+      } else send('response.output_item.added', { output_index, item })
+      if (r.destroyed) return
+      send('response.output_item.done', { output_index, item })
+    }
+    send('response.completed', { response: { id, usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 400 }, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 }, total_tokens: 1050 } } }); r.end()
+  })
+  await new Promise<void>(d => server.listen(port, '127.0.0.1', d))
+  return { requests, close: () => { server.closeAllConnections(); server.close() } }
+}

@@ -1,30 +1,22 @@
 // Conversations that are not a line. A side chat splits off with everything said so far, deals with one thing, and is
 // thrown away or brought back as a short note. Its steps never enter the main conversation. A fork goes its own way.
-import { forkSession, tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { insert, one, run, update } from './db.ts'
 import { changed } from './bus.ts'
-import { externalOf, Problem, thread, type From, type Thread, type TurnResult } from './threads.ts'
+import { externalOf, Problem, thread, trustOf, type From, type Thread, type TurnResult } from './threads.ts'
 import { toolsForAll } from './team.ts'
+import { tool } from './tool.ts'
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}/
 const ASIDE = `<system-reminder>This is a side chat. It split off from the main conversation, which goes on without it. Deal with the one request below, using what you know from the conversation, and stop there. Do not go on with the main work. The steps you take stay here: at most your final answer is brought back, so let it stand on its own.</system-reminder>`
 const row = (id: string) => one('select * from threads where id=?', id)
 
-/** Claude Code writes the conversation down a moment after it is said. In the first moment of a session there is nothing to copy yet, so wait for it. */
-async function copy(parent: Thread, upToMessageId: string | undefined, title: string) {
-  for (const end = Date.now() + 5000; ; await new Promise(r => setTimeout(r, 100))) {
-    try { return await forkSession(parent.id, { dir: parent.cwd, upToMessageId, title }) }
-    catch (e: any) { if (parent.state === 'ready' || parent.state === 'rest' || Date.now() > end || !/no messages to fork|not found/.test(e.message)) throw e }
-  }
-}
 async function split(parent: Thread, kind: 'fork' | 'side', title: string, upTo?: string): Promise<string> {
   parent.load()
-  const cut = upTo && UUID.exec(upTo)?.[0]
+  const cut = upTo ? parent.driver.messageOf(upTo) : undefined
   if (upTo && !cut) throw new Problem('A branch can start only at a message.')
-  const { sessionId } = await copy(parent, cut, title), at = Date.now()
+  const { id: sessionId, native } = await parent.driver.fork(parent.id, { native: parent.native, trusted: trustOf(parent.cwd, parent.backend).trusted, mode: parent.mode, cwd: parent.cwd, upTo: cut, title, busy: () => parent.state !== 'ready' && parent.state !== 'rest' }), at = Date.now()
   insert('threads', {
-    id: sessionId, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
+    id: sessionId, backend: parent.backend, native_id: native, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
     parent_id: parent.id, branch: kind, parent_at: upTo ?? parent.items.list.filter(i => !i.live && !i.parent).at(-1)?.id ?? null,
   })
   // The same setup as the main conversation, so what is already cached of it is used again.
@@ -69,7 +61,7 @@ export async function bringBack(id: string, how: 'answer' | 'summary') {
 }
 export async function discard(id: string) {
   parentOf(id); const t = thread(id)
-  if (t.state !== 'ready' && t.q) await t.stop()
+  if (t.state !== 'ready' && t.session) await t.stop()
   void t.close(); close(id, { archived: 1 })
 }
 

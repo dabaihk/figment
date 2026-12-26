@@ -6,7 +6,7 @@ One Node process, one SQLite file, one React client. No other services.
 
 | Layer | Unit | Code |
 | --- | --- | --- |
-| Sessions | A thread is one Claude Code session, driven through the Claude Agent SDK, or followed from its transcript when another program holds it | `server/threads.ts`, `server/transcripts.ts` |
+| Sessions | A thread is one Claude Code session, driven through a driver, or followed from its transcript when another program holds it | `server/threads.ts`, `server/drivers/` |
 | Restarts | systemd stops the service and nothing else. The service ends its own Claude processes, or the next start does after a crash; jobs in the background go on, and tasks that were cut off continue in their session | `server/processes.ts` |
 | Work | A task belongs to an agent. Doing it is a run. A run happens in a thread | `server/team.ts` |
 
@@ -39,6 +39,25 @@ An agent can give up rights with `change_permissions`; more rights are granted o
 `server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.
 
 Agents hand in work, file reports and pass tasks on through the `crew` tools, an MCP server inside the process. Every session gets the general ones; only an agent at work can finish or review a task.
+
+## Drivers
+
+What Figment needs from the program that does the thinking is written down in `server/drivers/driver.ts`, in terms that belong to no program. `server/drivers/claude.ts` provides it for Claude Code, and is the only file that imports the Claude Agent SDK. `server/config.ts` finds the program that comes with the SDK. `server/drivers/index.ts` says which driver is used.
+
+| Part | What it does |
+| --- | --- |
+| `Driver` | Opens a session, forks and renames one, gives one quick answer without a session (`once`), and reads the program's record: the list, a session backwards in pieces, what was added since, and which sessions other programs have open |
+| `Session` | One running program: `send` (also into a running turn), `note` (without a turn), `interrupt`, `configure` (model, effort, mode), `usage` of the context, `rewind`, `stopJob`, `close` |
+| `Event` | What comes back: items, questions that wait for an answer, the result of a turn, status and retries, background jobs, limits, models, commands, hooks, and the end of the program |
+| `can` | What a driver supports. It says so where its program lacks something |
+
+A thread keeps its program for life: `threads.backend` says which (`claude` or `codex`), and `threads.native_id` holds the id the program gave it, where that is not Figment's own. `server/drivers/codex.ts` drives Codex and is described in `docs/codex.md`. It can be reached through the API only (`backend` in `POST /api/threads`); the page does not offer it yet.
+
+`server/private.ts` lists the folders no session may look into or change. Each driver translates that one list: into rules for the file tools of Claude Code, and into the sandbox profile of Codex. `server/login.ts` decides whether Claude runs on a login or on an API key; `childEnv()` takes such keys out of everything else.
+
+`server/threads.ts` keeps everything that is the same for any program: the state, the queue, the cards, cost, capacity and taking over. `server/transcripts.ts` reads the files of Claude Code and is reached only through the driver. The driver also holds what is closed to Claude's file tools.
+
+The crew tools are made with `tool` in `server/tool.ts`: a name, a description, a shape and a handler. The driver turns them into what its program takes, for Claude an MCP server inside the process. `server/processes.ts` starts a program from a plain description and keeps track of it.
 
 ## Working together
 

@@ -59,15 +59,24 @@ export const config = {
   idleMinutes: num(env.FIGMENT_IDLE_MINUTES, 15),
   timezone: env.FIGMENT_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   claudePath: env.FIGMENT_CLAUDE || bundled(),
+  codexPath: env.FIGMENT_CODEX || 'codex',
+  /** Figment's own Codex home, never the person's ~/.codex: Codex writes to it, and two homes with one login sign each other out. */
+  codexHome: resolve(env.FIGMENT_CODEX_HOME || join(dirname(dataDir), `${basename(dataDir)}-codex`)),
+  /** For tests only: where a stand-in for OpenAI listens. */
+  codexTestApi: env.FIGMENT_CODEX_TEST_API ?? '',
+  /** For tests only: put before the private folders of the system, so that a test tries its own instead of the real ones. */
+  testRoot: env.FIGMENT_TEST_ROOT ?? '',
 }
 mkdirSync(config.dataDir, { recursive: true, mode: 0o700 })
 
-/** Environment for Claude and shells: the service's own secrets never reach them. */
+/** Keys that are billed per token. Each would win over a login without a word. */
+const BILLED = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY']
+/** Environment for Claude and shells: the service's own secrets never reach them, and no API key does. Claude's comes back in server/login.ts. */
 export function childEnv(extra: Record<string, string> = {}): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
-    if (/^(FIGMENT|LONEVOYAGER)_/.test(k) || k === 'CLAUDECODE' || k === 'NODE_OPTIONS') continue
+    if (/^(FIGMENT|LONEVOYAGER)_/.test(k) || k === 'CLAUDECODE' || k === 'NODE_OPTIONS' || BILLED.includes(k)) continue
     if (k.startsWith('CLAUDE_') && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'].includes(k)) continue
     out[k] = v
   }
