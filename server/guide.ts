@@ -26,7 +26,7 @@ const AGENTS = `## Agents
 | mode | "default" asks before edits and commands. "acceptEdits" edits files freely and asks before commands. "plan" reads only. "dontAsk" refuses what is not allowed already. "auto" lets Claude judge each action: propose it only if the person asked for it |
 | run_budget, day_budget | Dollars per run and per day. 0 is no limit |
 | worktree | true gives each task a git worktree of its own, so that agents who edit the same repository side by side stay out of each other's way. Somebody then has to merge the branches |
-| context | "fresh" starts each task anew. "continuous" keeps one long conversation |
+| context | "fresh" starts each task anew. "continuous" keeps one long conversation for all tasks. Work that comes back is a standing order, not a setting of the agent |
 | surface | "decisions" reaches the person only when needed. "results" shows every result |
 | model, effort | Leave them out for the usual ones |
 

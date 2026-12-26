@@ -12,6 +12,16 @@ One Node process, one SQLite file, one React client. No other services.
 
 `server/projects.ts` holds the projects one installation works on. Agents, tasks, reports, standing orders, events, the log, the mission and the pause belong to one project each; a session belongs to the one it was started in, else to the one whose folder it is in. Every page says which project it is on, in the header `x-figment-project`. The crew tools show an agent its own project only. Limits on sessions, runs and dollars count all projects together.
 
+An agent has tasks, and a task has sessions. Whether work comes back is a matter of the task, not of the agent:
+
+| Level | Holds | Code |
+| --- | --- | --- |
+| Agent | Role, goal, limits, its memory, and what it may do without asking | `agents`, `memories`; `server/self.ts` |
+| Task | One piece of work. A one-off task is an order; a recurring one is a standing order that puts a new task on the board each time (`trigger_id`) | `tasks`, `triggers` |
+| Session | The conversation the work is done in. A recurring task gets a new one each time, or goes on in that of last time (`action.session`) | `runs.thread_id`, `threads` |
+
+An agent adds and removes notes in its memory with `remember` and `forget`, and reads them with each assignment. It can give up rights with `change_permissions`; more rights are granted only by the captain, on a card that shows them. Work asked for by somebody with fewer rights (`cap`) can change neither.
+
 `server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.
 
 Agents hand in work, file reports and pass tasks on through the `crew` tools, an MCP server inside the process. Every session gets the general ones; only an agent at work can finish or review a task.
