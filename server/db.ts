@@ -93,6 +93,8 @@ create table if not exists grants(project text not null, plugin text not null, s
 create table if not exists proposals(
   id integer primary key autoincrement, project text not null, thread_id text not null, task_id integer, agent_id text, author text not null, title text not null, why text not null default '',
   setup text not null, changes text, status text not null default 'open', note text not null default '', created_at integer not null, decided_at integer);
+create table if not exists memories(id integer primary key autoincrement, agent_id text not null, text text not null, author text not null, task_id integer, created_at integer not null);
+create index if not exists memories_agent on memories(agent_id);
 create table if not exists settings(key text primary key, value text not null);
 `)
 

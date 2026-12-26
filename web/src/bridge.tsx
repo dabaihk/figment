@@ -6,9 +6,13 @@ import { Avatar, Button, Link, Select, useAppState, useMoods, type Agent, type T
 import { Md } from './content.tsx'
 import { Hearing, join, Mic, useDictation } from './dictation.tsx'
 import { stateOf, useThreads } from './threads.tsx'
+import { Schedule, type Spec } from './triggers.tsx'
 import { LEAD, posts, say } from './voice.ts'
 
 export const orderOf = (a: Agent, s: NonNullable<(typeof posts)[number]['schedule']>) => ({ name: `${a.name}'s check-in`, kind: s.kind, spec: s.kind === 'cron' ? { cron: s.cron } : { minutes: s.minutes }, agent_id: a.id, action: { type: 'checkin' } })
+
+/** A task an agent does again and again: a schedule that puts it on its desk each time. */
+export const recurring = ({ agent_id, ...task }: { title: string; agent_id: string; [k: string]: unknown }, s: Spec) => ({ name: task.title, kind: s.kind, spec: s.kind === 'cron' ? { cron: s.cron } : { minutes: s.minutes }, agent_id, action: { type: 'task', ...task } })
 
 type Entry = { id: number; at: number; day: string; text: string; agent_id: string | null }
 type Brief = { recap: { day: string } | null; entries: Entry[] }
@@ -33,7 +37,7 @@ export function LogLine() {
 
 /** The captain says what is wanted; an agent makes it happen. */
 export function OrderBox({ agents, to }: { agents: Agent[]; to?: Agent }) {
-  const able = agents.filter(a => a.enabled), [text, setText] = useLocal(`order:${to?.id ?? ''}`, ''), [who, setWho] = useState(''), [busy, setBusy] = useState(false), box = useRef<HTMLTextAreaElement>(null), now = useRef(text)
+  const s = useAppState(), [plan, setPlan] = useState<Spec>(), able = agents.filter(a => a.enabled), [text, setText] = useLocal(`order:${to?.id ?? ''}`, ''), [who, setWho] = useState(''), [busy, setBusy] = useState(false), box = useRef<HTMLTextAreaElement>(null), now = useRef(text)
   now.current = text
   const d = useDictation(w => setText(now.current = join(now.current, w)), { get: () => now.current, set: t => setText(now.current = t) }), a = to ?? able.find(x => x.id === who) ?? able.find(x => x.role === LEAD) ?? able[0]
   if (!a) return null
@@ -41,11 +45,12 @@ export function OrderBox({ agents, to }: { agents: Agent[]; to?: Agent }) {
     const said = join(now.current, d.finish()).trim(); if (!said || busy) return
     setBusy(true)
     const first = said.split(/\n|(?<=[.!?。！？])\s*/)[0].trim()
-    if (await attempt(() => api('POST', '/api/tasks', { title: first.length > 90 ? `${first.slice(0, 88)}…` : first, brief: said, agent_id: a.id }))) { setText(''); toast(say.aye(a.name)) } else setText(said)
+    const title = first.length > 90 ? `${first.slice(0, 88)}…` : first
+    if (await attempt(() => plan ? api('POST', '/api/triggers', recurring({ title, brief: said, agent_id: a.id }, plan)) : api('POST', '/api/tasks', { title, brief: said, agent_id: a.id }))) { setText(''); setPlan(undefined); toast(say.aye(a.name)) } else setText(said)
     setBusy(false); box.current?.focus()
   }
   return <div className="box order"><textarea ref={box} rows={2} value={text} aria-label={`Order for ${a.name}`} placeholder={`Tell ${a.name} what you want done`} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !(matchMedia('(pointer:coarse)').matches && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); void send() } }} /><Hearing d={d} />
-    <footer><Mic d={d} />{!to && <Select title="Who gets the order" icon={L.UserRound} value={a.id} onChange={setWho} options={able.map(x => [x.id, `${x.name}${x.role ? `, ${x.role}` : ''}`])} />}<span className="grow" /><Button small kind="main" icon={L.ArrowUp} busy={busy} disabled={!text.trim() && !d.heard} onClick={send}>{say.order}</Button></footer></div>
+    <footer><Mic d={d} />{!to && <Select title="Who gets the order" icon={L.UserRound} value={a.id} onChange={setWho} options={able.map(x => [x.id, `${x.name}${x.role ? `, ${x.role}` : ''}`])} />}{s && <Schedule value={plan} onChange={setPlan} tz={s.timezone} optional />}<span className="grow" /><Button small kind="main" icon={L.ArrowUp} busy={busy} disabled={!text.trim() && !d.heard} onClick={send}>{say.order}</Button></footer></div>
 }
 
 /** Everything at work this moment, side by side: the crew's runs and the captain's own sessions, also those in another window. */

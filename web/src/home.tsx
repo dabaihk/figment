@@ -13,6 +13,7 @@ import { SignIn } from './threads.tsx'
 import { CrewStatus, Greeting, LogLine, OrderBox } from './bridge.tsx'
 import { BoardGlance } from './board.tsx'
 import { Starter } from './starter.tsx'
+import { Quartermaster } from './pip.tsx'
 
 type QItem = { key: string; level: 'decide' | 'read'; kind: string; priority: number; title: string; line: string; since: number; agent: string | null; agent_name: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; link: string; step?: number; body?: string }
 type Digest = { from: number; runs: number; alone: number; waits: number; waited: number; median: number; leadAccepted: number; sentBack: number; handoffs: number; checkins: number; failed: number; cost: number; quiet: { run: number; task: number; title: string; agent: string; summary: string; outcome: string; verdict: string | null; at: number }[] }
@@ -42,6 +43,7 @@ export function Home() {
     {!s.captain.met && <Welcome />}
     <Greeting />
     {agents.length ? <OrderBox agents={agents} /> : <Starter />}
+    <Quartermaster key={s.project.id} project={s.project.id} empty={!agents.length} />
     {items.length ? <section className={`queue2 card ${open ? 'open' : ''}`} aria-label="What needs you"><div className="ql">
       {decide.length > 0 && <h2>{plural(decide.length, 'decision')}<small>work is standing still</small></h2>}{decide.map(Row)}
       {rest.length > 0 && <h2>To read<Button small kind="quiet" icon={L.CheckCheck} onClick={() => read(rest.map(r => r.key))}>Mark all read</Button></h2>}{rest.map(Row)}

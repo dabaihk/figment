@@ -341,6 +341,8 @@ export class Thread extends EventEmitter {
       emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
     })
   }
+  /** Asks the person for a yes to something Figment itself will carry out. */
+  async consent(tool: string, input: any, title: string, description: string, signal?: AbortSignal) { const r = await this.ask(tool, input, { title, description, signal }); return r.behavior === 'allow' ? { yes: true, words: '' } : { yes: false, words: r.message } }
   answer(askId: string, a: { decision: 'allow' | 'always' | 'deny'; message?: string; answers?: Record<string, string>; mode?: Mode }) {
     const ask = this.asks.get(askId)
     if (!ask) throw new Problem('That request was already answered.', 409)

@@ -29,10 +29,12 @@ import * as flows from './workflows.ts'
 import * as plugins from './plugins.ts'
 import * as setup from './setup.ts'
 import * as onboarding from './onboarding.ts'
+import * as quartermaster from './quartermaster.ts'
 import { guide } from './guide.ts'
 import { nodeTypes } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
+import * as self from './self.ts'
 
 const { Problem } = T
 const claude = config.claudePath
@@ -118,6 +120,9 @@ on('GET', '/api/agents', c => c.q.get('all') ? team.everyone(c.project) : team.a
 on('POST', '/api/agents', c => team.saveAgent(undefined, c.body, c.project))
 on('PUT', '/api/agents/:id', c => team.saveAgent(c.p[0], c.body))
 on('POST', '/api/agents/:id/checkin', c => team.createCheckin(c.p[0], c.body.note ?? ''))
+on('GET', '/api/agents/:id/memory', c => self.memory(c.p[0]))
+on('POST', '/api/agents/:id/memory', c => self.remember(c.p[0], String(c.body.text ?? '')))
+on('DELETE', '/api/agents/:id/memory/:n', c => self.forget(c.p[0], Number(c.p[1])))
 on('GET', '/api/moods', () => faces.moods())
 on('GET', '/api/avatars', () => faces.faces())
 on('POST', '/api/avatars', c => faces.saveFace(undefined, c.body))
@@ -175,6 +180,8 @@ on('POST', '/api/proposals/:n/answer', c => { if (typeof c.body.yes !== 'boolean
 on('GET', '/api/onboarding', () => onboarding.QUESTIONS)
 on('POST', '/api/onboarding/plan', c => { const p = onboarding.planFrom(c.project, c.body.answers); return { ...p, changes: setup.checkSetup(c.project, p.setup) } })
 on('POST', '/api/onboarding/talk', c => onboarding.talk(c.project, c.body))
+on('GET', '/api/quartermaster', c => quartermaster.bridge(c.project))
+on('POST', '/api/quartermaster', c => quartermaster.tell(c.project, c.body))
 
 on('GET', '/api/plugins', c => ({ plugins: plugins.plugins(c.project), libraries: plugins.LIBRARIES }))
 on('POST', '/api/plugins', c => plugins.addPlugin(c.body))

@@ -28,5 +28,10 @@ try {
   await p.getByRole('button', { name: 'Accept', exact: true }).click(); await p.waitForURL(/\/team$/); const now = await api('GET', '/api/agents'); check('accepting it puts it in place', now.length === 6 && now.find((a: any) => a.id === who.id).mode === 'auto')
   // Pip in person
   await p.goto(s.base + '/setup'); await p.getByRole('button', { name: 'Talk it over with Pip' }).click(); await p.waitForURL(/\/threads\/[\w-]+$/); check('Pip can be talked to', true)
+  await p.goto(s.base + '/'); const card = p.locator('section.pip'); await card.waitFor(); await shot('pip')
+  const box = card.getByLabel('Message for Pip'); await box.fill(`proposes ${JSON.stringify({ agents: [{ name: who.name, goal: 'Said on the bridge.' }] })}`); await box.press('Enter')
+  await card.getByText('Waits for your yes').waitFor(); check('Pip is on the bridge, and proposes what is asked for there', await box.inputValue() === ''); await shot('pip-proposes')
+  await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(200); check('Pip fits a phone', await wide() <= 1, await wide()); await shot('pip-phone')
+  await p.setViewportSize({ width: 1280, height: 900 }); await card.getByRole('button', { name: 'Look it over' }).last().click(); await p.waitForURL(/\/setup\/\d+$/); check('the proposal opens from there', true)
 } catch (e: any) { check(`the test ran to its end (${e.message})`, false) } finally { await b.close(); await s.stop() }
 process.exit(failures ? 1 : 0)

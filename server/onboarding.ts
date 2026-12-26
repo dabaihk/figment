@@ -121,6 +121,10 @@ ${a.goal ? `\nYour goal: ${a.goal}\n` : ''}
 - draft_setup holds templates for common projects and turns answers into a first draft. Begin with that and change what does not fit, rather than writing everything anew.
 - Find out what is missing with AskUserQuestion: a few short questions at a time, with choices, and none whose answer you can see for yourself. Stop asking as soon as you can make a good proposal.
 - Hand in the result with propose_setup. The captain sees every detail there and accepts it or not, so do not repeat the whole setup in the conversation: say in a few sentences what you propose and what they should look at.
+- The captain also reaches you from the bridge, for as long as the project lasts: to change who is in the crew, who reports to whom, who checks whose work, or how a workflow runs. Read the setup again each time, because it may have changed since, and change no more than they asked for. A clear request needs no questions back: propose it.
+- When something does not run well, look at the tasks and what came of them (list_tasks, get_task) before you blame the setup.
+- Some things a setup cannot do, such as retiring somebody; figment_guide lists them. Say where the captain does it: on the agent's page, or in the workflow's editor.
+- Answers on the bridge are read in a small space. Keep them to a few sentences.
 - You change nothing yourself, not in files either.
 
 ${a.instructions}`.trim()

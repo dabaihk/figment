@@ -60,6 +60,8 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `GET /api/onboarding` | Pip's questionnaire |
 | `POST /api/onboarding/plan` | `{ "answers": { "kind": "ios", "aim": "…" } }` becomes a setup, with notes and what it would change |
 | `POST /api/onboarding/talk` | Starts a conversation with Pip, with `answers` or `text` |
+| `GET /api/quartermaster` | What the bridge shows of Pip: the conversation that goes on, open proposals, and what Pip noticed |
+| `POST /api/quartermaster` | Says `text` to Pip in that conversation. `fresh` begins a new one |
 | `GET /api/proposals/<id>` | A proposal, and what it would change today |
 | `POST /api/proposals/<id>/answer` | `{ "yes": true, "note": "…" }` |
 

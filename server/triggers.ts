@@ -38,6 +38,7 @@ export function saveTrigger(id: string | undefined, b: any, project: string) {
   else if (t.action.type === 'message') { if (!t.action.thread || !t.action.text) throw new Problem('Choose a session and write the message.') }
   else { if (!t.agent_id) throw new Problem('Choose the agent that does the work.'); if (agentById(t.agent_id).project !== t.project) throw new Problem('That agent belongs to another project.') }
   if (t.action.type === 'task' && !t.action.title?.trim()) throw new Problem('Give the task it creates a title.')
+  if (t.action.type === 'task' && t.action.cwd) t.action.cwd = allowed(t.action.cwd)
   if (id) update('triggers', 'id', id, { ...t, last_error: '' })
   else { id = randomBytes(5).toString('hex'); insert('triggers', { ...t, id, secret: randomBytes(18).toString('base64url'), created_at: Date.now() }) }
   if (!isHushed()) arm(id!) // one that is only tried out must not leave a clock running
@@ -59,6 +60,12 @@ const fill = (text: string, e: Partial<CrewEvent>) => (text ?? '').replace(/\{\{
   const v = path.split('.').slice(path.startsWith('event.') ? 1 : 0).reduce<any>((o, k) => o?.[k] ?? (o === e ? e.payload?.[k] : undefined), e)
   return v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)
 })
+
+/** A recurring task that goes on in its session finds the one of last time, with its worktree. If that is busy, or in another folder than the task is now, it gets a new one. */
+function lastSession(t: any): { resume?: string; worktree?: string } {
+  const last = t.action.session === 'continue' && one('select r.thread_id, k.worktree, h.cwd from runs r join tasks k on k.id=r.task_id join threads h on h.id=r.thread_id where k.trigger_id=? and k.agent_id=? order by r.id desc limit 1', t.id, t.agent_id)
+  return last && last.cwd === (last.worktree ?? (t.action.cwd || agentById(t.agent_id).cwd)) ? { resume: last.thread_id, worktree: last.worktree } : {}
+}
 
 export function fire(id: string, e: Partial<CrewEvent>, byHand = false) {
   const t = triggerById(id), now = Date.now()
@@ -84,8 +91,8 @@ export function fire(id: string, e: Partial<CrewEvent>, byHand = false) {
     if (t.action.type === 'message') void thread(t.action.thread).send(fill(t.action.text, e) + data, [], 'queue', { chain: depth }).catch(err => note(String(err.message)))
     else if (t.action.type === 'workflow') startFlow(t.action.workflow, { text: fill(t.action.brief, e) + data }, t.name, depth)
     else if (t.action.type === 'journal') { const why = keepLog(t.project, t.name, { trigger_id: id, depth }); if (why) return note(why) }
-    else if (t.action.type === 'checkin') createCheckin(t.agent_id, fill(t.action.brief, e) + data, t.name, { trigger_id: id, depth })
-    else createTask({ title: fill(t.action.title, e), brief: fill(t.action.brief, e) + data, acceptance: fill(t.action.acceptance, e), agent_id: t.agent_id, priority: t.action.priority ?? 2, loop_max: t.action.loop_max ?? 0, loop_delay: t.action.loop_delay ?? 0, loop_until: t.action.loop_until ?? '' }, t.name, { trigger_id: id, depth, project: t.project })
+    else if (t.action.type === 'checkin') createCheckin(t.agent_id, fill(t.action.brief, e) + data, t.name, { trigger_id: id, depth, ...lastSession(t) })
+    else createTask({ title: fill(t.action.title, e), brief: fill(t.action.brief, e) + data, acceptance: fill(t.action.acceptance, e), agent_id: t.agent_id, cwd: t.action.cwd || null, priority: t.action.priority ?? 2, loop_max: t.action.loop_max ?? 0, loop_delay: t.action.loop_delay ?? 0, loop_until: t.action.loop_until ?? '' }, t.name, { trigger_id: id, depth, ...lastSession(t), project: t.project })
     update('triggers', 'id', id, { last_at: now, fires: t.fires + 1, last_error: '', next_at: nextOf({ ...t, last_at: now }) })
     emit('trigger.fired', `${t.name}${byHand ? ' was run by hand' : ' fired'}`, { trigger: id, agent: t.agent_id, depth, project: t.project }, id)
   } catch (err: any) { note(String(err.message ?? err)) }

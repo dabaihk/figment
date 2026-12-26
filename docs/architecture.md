@@ -12,6 +12,16 @@ One Node process, one SQLite file, one React client. No other services.
 
 `server/projects.ts` holds the projects one installation works on. Agents, tasks, reports, standing orders, events, the log, the mission and the pause belong to one project each; a session belongs to the one it was started in, else to the one whose folder it is in. Every page says which project it is on, in the header `x-figment-project`. The crew tools show an agent its own project only. Limits on sessions, runs and dollars count all projects together.
 
+An agent has tasks, and a task has sessions. Whether work comes back is a matter of the task, not of the agent:
+
+| Level | Holds | Code |
+| --- | --- | --- |
+| Agent | Role, goal, limits, its memory, and what it may do without asking | `agents`, `memories`; `server/self.ts` |
+| Task | One piece of work. A one-off task is an order; a recurring one is a standing order that puts a new task on the board each time (`trigger_id`) | `tasks`, `triggers` |
+| Session | The conversation the work is done in. A recurring task gets a new one each time, or goes on in that of last time (`action.session`) | `runs.thread_id`, `threads` |
+
+An agent adds and removes notes in its memory with `remember` and `forget`, and reads them with each assignment. It can give up rights with `change_permissions`; more rights are granted only by the captain, on a card that shows them. Work asked for by somebody with fewer rights (`cap`) can change neither.
+
 `server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.
 
 Agents hand in work, file reports and pass tasks on through the `crew` tools, an MCP server inside the process. Every session gets the general ones; only an agent at work can finish or review a task.
@@ -71,6 +81,8 @@ The browser turns speech into text (`web/src/dictation.tsx`). When the person st
 `server/journal.ts` gathers a chronicle of what was recorded: tasks, runs, reports, decisions, sessions and commits. A built-in agent, with the duty `journal`, turns it into entries, which are only ever added, and a recap per day, which is rewritten as the day goes on. It is woken when a task is done, at most once an hour, and when the captain arrives after twenty minutes away. Without work by the crew it is not woken at all; the captain can still ask for it on the log's page.
 
 `server/builtin.ts` gives every project its log keeper, and Pip, the quartermaster, who helps set it up. They can be turned off, not retired. They are not of the crew: `agents()` leaves them out, so they are not in the crew's overview, their prompts, the scores or `@crew`, and `everyone()` adds them. Templates for the crew itself are `posts` in `web/src/voice.ts`.
+
+Pip is always on the bridge (`server/quartermaster.ts`, `web/src/pip.tsx`). What Pip notices there, such as a workflow that cannot start or a lead whose tasks wait because the others may do more, follows plain rules and uses no model. What the captain says goes into one conversation, which goes on for a day after its last turn or until it has used most of its budget; then a new one begins. Every change is still a proposal.
 
 ## Faces
 
