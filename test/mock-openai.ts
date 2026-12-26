@@ -8,18 +8,21 @@ const call = (name: string, args: any, more: Out = {}): Out => ({ type: 'functio
 const say = (text: string): Out => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
 const textOf = (i: any) => (i.content ?? []).map((c: any) => c.text ?? '').join('\n')
 
-/** What the model does, by the words of the prompt: `run: cmd`, `outside: cmd`, `sneak: cmd` (without a reason), `patch: name`, `crew: tool {json}`. */
+/** What the model does, by the words of the prompt: `run: cmd`, `outside: cmd`, `sneak: cmd` (without a reason), `patch: name` (adds a file), `change: name`
+ *  (one that says PRIVATE-CONTENT), `remove: name`, `crew: tool {json}`. `edits: [["patch", "name"], …]` makes several at once. */
 function reply(input: any[]): Out[] {
   let at = input.length - 1
   while (at > 0 && !(input[at].type === 'message' && input[at].role === 'user' && !/^<(environment_context|permissions|user_instructions)/.test(textOf(input[at])))) at--
   const prompt = textOf(input[at] ?? {}).trim(), after = input.slice(at + 1), results = after.filter(i => /_output$/.test(i.type)), last = results.at(-1)
   const given = (r: any) => typeof r?.output === 'string' ? r.output : (r?.output ?? []).map((o: any) => o.text ?? '').join('\n')
   if (last) return [say(`Result: ${given(last)}`)]
-  const m = /(?:^|\n)(run|outside|sneak|patch|crew): ([\s\S]*)$/.exec(prompt)
+  const m = /(?:^|\n)(run|outside|sneak|patch|change|remove|edits|crew): ([\s\S]*)$/.exec(prompt)
   if (m?.[1] === 'run') return [call('exec_command', { cmd: m[2] })]
   if (m?.[1] === 'outside') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'require_escalated', justification: 'It has to leave the sandbox.' })]
   if (m?.[1] === 'sneak') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'require_escalated' })]
-  if (m?.[1] === 'patch') return [{ type: 'custom_tool_call', name: 'apply_patch', call_id: `c${++n}`, input: `*** Begin Patch\n*** Add File: ${m[2]}\n+hi\n*** End Patch\n` }]
+  const edit = (how: string, name: string) => ({ type: 'custom_tool_call', name: 'apply_patch', call_id: `c${++n}`, input: `*** Begin Patch\n${how === 'patch' ? `*** Add File: ${name}\n+hi` : how === 'change' ? `*** Update File: ${name}\n@@\n-PRIVATE-CONTENT\n+CHANGED` : `*** Delete File: ${name}`}\n*** End Patch\n` })
+  if (m && /^(patch|change|remove)$/.test(m[1])) return [edit(m[1], m[2])]
+  if (m?.[1] === 'edits') return JSON.parse(m[2]).map(([how, name]: string[]) => edit(how, name))
   if (m?.[1] === 'crew') { const [, name, args] = /^(\w+)\s*([\s\S]*)$/.exec(m[2])!; return [call(name, JSON.parse(args || '{}'), { namespace: 'crew' })] }
   if (/count the turns/.test(prompt)) return [say(`I see ${input.filter(i => i.type === 'message' && i.role === 'user' && /turn|hello/i.test(textOf(i))).length} messages.`)]
   return [say(`You said: ${prompt}`)]

@@ -3,7 +3,7 @@
 // that Codex opened under anything else is ended at once.
 import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { childEnv, config } from '../config.ts'
@@ -86,12 +86,27 @@ function overrides(cwd: string, trusted: boolean) {
 const terms = (o: { cwd: string; trusted: boolean; mode: Mode; model?: string }) => ({
   cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
 })
+const privateAt = (at: string) => PRIVATE.find(p => pattern(p.path).test(at) || pattern(real(p.path)).test(at))
+/** Where a file would really be written, also one that is not there yet, behind any links on the way. */
+function lands(path: string, hops = 0): string {
+  if (hops > 40 || dirname(path) === path) return path
+  const at = join(lands(dirname(path), hops + 1), basename(path))
+  try { return lstatSync(at).isSymbolicLink() ? lands(resolve(dirname(at), readlinkSync(at)), hops + 1) : at } catch { return at }
+}
+/** Codex writes a patch that was allowed without its sandbox, so not even `deny` holds it back. The first file in it that is private. */
+export const hits = (cwd: string, paths: string[]) => paths.map(p => resolve(cwd, p)).find(p => privateAt(p) || privateAt(lands(p)))
+/** The private folder in a folder that would be opened as a whole. */
+export const holds = (root: string) => { const top = lands(resolve(root)); return PRIVATE.find(p => under(p.path, top) || under(real(p.path), top))?.path }
+const under = (path: string, top: string) => path === top || path.startsWith(top.replace(/\/$/, '') + '/')
 function mayOpen(cwd: string) {
   const at = real(cwd), hit = PRIVATE.find(p => p.closed && (pattern(p.path).test(at) || pattern(real(p.path)).test(at)))
   if (hit) throw new Error(`Codex may not work in ${cwd}: ${hit.path} is private to this server.`)
 }
 
 // ---------------------------------------------------------------- the process
+/** What Codex would add by itself: plugins, which it also fetches from the internet at every start, and the apps connected to the
+ *  ChatGPT account. Both would act outside of the sandbox. */
+const OFF = ['plugins', 'remote_plugin', 'apps']
 type Asked = { id: number | string; method: string; params: any }
 class Refused extends Error {}
 class Server {
@@ -99,7 +114,7 @@ class Server {
   private p: ReturnType<typeof launch>
   said = ''; gone = false; ended: Promise<void>
   constructor(thread: string, cwd: string, heard: { note: (method: string, params: any) => void; asked: (a: Asked) => void }) {
-    this.p = launch(thread, { command: config.codexPath, args: ['app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome }) }, d => this.log(d))
+    this.p = launch(thread, { command: config.codexPath, args: [...OFF.flatMap(f => ['--disable', f]), 'app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome }) }, d => this.log(d))
     this.p.stdin.on('error', () => {})
     this.p.stdout.setEncoding('utf8').on('data', (d: string) => {
       const lines = (this.rest + d).split('\n'); this.rest = lines.pop()!
@@ -296,6 +311,7 @@ class CodexSession implements Session {
 
   // ---- what comes back
   private write(item: Item, turn = this.turn) { appendFileSync(recordOf(this.s.id), JSON.stringify({ turn, item } satisfies Line) + '\n') }
+  private tell(text: string, tone: Item['tone'] = 'error') { const item: Item = { id: randomUUID(), kind: 'notice', tone, ts: Date.now(), text }; this.put(item); this.write(item) }
   private put(item: Item) { this.on({ type: 'items', ops: [['put', item]] }) }
   private hear(method: string, p: any) {
     if (this.closed) return
@@ -370,7 +386,10 @@ class CodexSession implements Session {
       }
       case 'item/fileChange/requestApproval': {
         if (late) return server.answer(id, { decision: 'decline' })
-        const i = this.items.get(p.itemId), input = i?.type === 'fileChange' ? patch(i.changes) : { files: [], diff: '' }
+        const i = this.items.get(p.itemId), changes = i?.type === 'fileChange' ? i.changes : [], input = patch(changes)
+        const hit = hits(this.s.cwd, [...changes.flatMap(c => c.kind.type === 'update' && c.kind.move_path ? [c.path, c.kind.move_path] : [c.path]), ...(p.grantRoot ? [p.grantRoot] : [])]) ?? (p.grantRoot && holds(p.grantRoot))
+        // Without the change itself nobody could tell what they allow.
+        if (hit || !changes.length) { this.tell(hit ? `Refused without asking: ${hit} is private to this server.` : 'Refused: Codex did not say what it wanted to change.'); return server.answer(id, { decision: 'decline' }) }
         return void this.card(id, { kind: 'permission', tool: 'Patch', input, description: p.grantRoot ? `It asks to write anywhere in ${p.grantRoot} for the rest of the session.` : undefined, reason: p.reason ?? undefined, canAlways: true }).then(decide)
       }
       case 'item/permissions/requestApproval': return server.answer(id, { permissions: {}, scope: 'turn' })

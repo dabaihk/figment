@@ -128,7 +128,8 @@ w.close(); b.close(); await f.stop()
 
 // The driver by itself: what a turn is said to have used, and why it failed.
 Object.assign(process.env, { HOME: dir, FIGMENT_DATA: join(dir, 'data'), ...more })
-const { codex } = await import('../server/drivers/codex.ts')
+const { codex, hits, holds } = await import('../server/drivers/codex.ts')
+check('a folder is private when it is in a private one or has one in it', !!holds(dir) && !!hits(dir, ['data/new/x.txt']) && !!hits(dir, ['work/../data']) && !holds(join(dir, 'work')) && !hits(dir, ['work/x.txt', 'data-other/x']), [holds(dir), holds(join(dir, 'work'))])
 const open = async (o: any = {}) => {
   await codex.prepare(); const events: any[] = [], s = codex.open({ id: crypto.randomUUID(), native: '', resume: false, cwd: join(dir, 'work'), trusted: false, model: '', effort: '', mode: 'default', tools: [], plugins: [], allow: [], ...o }, e => events.push(e))
   const say = async (text: string) => { const n = events.filter(e => e.type === 'result').length; s.send({ id: crypto.randomUUID(), texts: [text], images: [], steer: false, human: true }); return f.until('a result', async () => events.filter(e => e.type === 'result')[n]) }
