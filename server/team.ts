@@ -186,6 +186,7 @@ function standing(a: any) {
 - Use the crew tools: file_report for a result a person will read, create_task to hand work to another agent or to propose follow-up work, record_metric for a number worth tracking.
 - Use side_chat for detours whose steps do not matter later: lookups, trial and error, logs, deployments. It keeps your own conversation short.
 - If only the person can decide something, ask with AskUserQuestion. They may take a while to answer.
+- If only the person can do something, such as run a command you were refused, sign in or grant access, call ask_for_help and go on when it is done. Do not give up on the task for it, and do not look for a way round the refusal.
 - Other sessions may work in the same folder at the same time, also some that started after you. Change only what your task needs. Never stash, reset, switch branches or discard changes that are not yours, and when you commit, name your own files.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
   ].filter(Boolean).join('\n\n')
@@ -292,7 +293,15 @@ async function begin(t: any, a: any) {
     const onTurn = (r: TurnResult) => ended(l, r)
     const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, said: 0, off: () => th!.off('turn', onTurn) }
     th.on('turn', onTurn)
-    if (a.timeout_min > 0) l.timer = setTimeout(() => { l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop() }, a.timeout_min * 60_000)
+    if (a.timeout_min > 0) {
+      // Only its own time counts, not how long it stood still for the captain.
+      let worked = 0, at = Date.now()
+      l.timer = setInterval(() => {
+        const n = Date.now(); if (th!.state !== 'waiting') worked += n - at; at = n
+        if (worked < a.timeout_min * 60_000) return
+        clearInterval(l.timer); l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop()
+      }, 1000)
+    }
     live.set(runId, l)
     emit('run.started', `${a.name} started ${tag(t.id)} ${t.title}`, { ...facts(t), run: runId, thread: th.id }, a.id)
     changed('runs')
@@ -308,7 +317,7 @@ function ended(l: Live, r: TurnResult) {
   changed('runs')
   // Work it left running in the background will wake the thread again.
   if (r.ok && !l.finish && r.background > 0) return
-  live.delete(l.runId); clearTimeout(l.timer); l.off()
+  live.delete(l.runId); clearInterval(l.timer); l.off()
   const t = taskById(l.taskId), a = agentById(l.agent.id)
   if (l.finish?.choice) update('runs', 'id', l.runId, { choice: l.finish.choice })
   const outcome = l.finish?.outcome ?? (r.ok ? 'done' : r.interrupted ? 'stopped' : 'failed')
@@ -424,11 +433,11 @@ function crewTools(t: Thread) {
       const l = mine()
       return `Filed as report ${fileReport({ ...a, run_id: l?.runId, task_id: t.taskId, agent_id: t.agentId, project: t.project }, t.agentId ? author() : 'A session', l ? taskById(l.taskId).depth : 0, t.agentId ?? t.id)}.`
     })),
-    tool('wait_for_captain', 'Puts what you need from the person on their list of decisions, where they see it without opening this conversation. Call it right before you end a turn that cannot go on without them: a decision, an approval, access, something only they can do. It does not wait; end your turn after it, and their answer comes as the next message. Not for a finished result, and not for offers of more work. During a task use AskUserQuestion or finish_task with outcome "blocked" instead.', {
+    tool('wait_for_captain', 'Puts what you need from the person on their list of decisions, where they see it without opening this conversation. Call it right before you end a turn that cannot go on without them: a decision, an approval, access, something only they can do. If you could go on in this turn once they have done it, call ask_for_help instead. This does not wait; end your turn after it, and their answer comes as the next message. Not for a finished result, and not for offers of more work. During a task use AskUserQuestion or finish_task with outcome "blocked" instead.', {
       need: z.string().describe('What you need and why, with your recommendation. It must make sense without the conversation.'),
     }, guard(a => {
       const l = mine()
-      if (l && !l.finish) throw new Problem('A task is under way. Ask with AskUserQuestion, or hand it in with outcome "blocked".')
+      if (l && !l.finish) throw new Problem('A task is under way. Ask with AskUserQuestion or ask_for_help, or hand it in with outcome "blocked".')
       if (!t.human && one('select branch from threads where id=?', t.id)?.branch === 'side') throw new Problem('This is a side chat of your own. Put it into your answer.')
       if (!a.need.trim()) throw new Problem('Say what you need.')
       t.need = a.need.trim().slice(0, 2000); return 'It is on their list once your turn ends. End your turn now.'

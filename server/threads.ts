@@ -16,8 +16,8 @@ import { externals, fileOf, Items, listFiles, parseLines, readBack, readFrom, to
 
 export type Op = ['put', Item] | ['del', string] | ['delta', string, string, Item['kind']]
 export type Ask = {
-  id: string; kind: 'permission' | 'question' | 'plan'; tool: string; input: any; title?: string; description?: string
-  reason?: string; canAlways: boolean; at: number; thread: string
+  id: string; kind: 'permission' | 'question' | 'plan' | 'help'; tool: string; input: any; title?: string; description?: string
+  reason?: string; canAlways: boolean; at: number; thread: string; /** The terminal opened for it. */ term?: string
 }
 type PendingAsk = Ask & { suggestions?: any[]; resolve: (r: PermissionResult) => void }
 export type Mode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
@@ -28,6 +28,7 @@ export class Problem extends Error { status: number; constructor(message: string
 
 /** Closed to Claude's file tools. This guards against mistakes: a session that may run commands is root and can go round it. */
 const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...['//etc/figment*/**', '//etc/lonevoyager/**', '//var/lib/figment/**', '//var/lib/figment2/**', '//var/lib/lonevoyager/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`]), ...['//opt/figment*/**', '//opt/lonevoyager/**'].map(p => `Edit(${p})`), 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`, `Edit(/${config.plugins}/**)`]
+const HELP = 'ask_for_help'
 export const MODES: Mode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
@@ -194,7 +195,7 @@ export class Thread extends EventEmitter {
     const options: Options = {
       cwd: this.cwd, ...(resume ? { resume: this.id } : { sessionId: this.id }),
       pathToClaudeCodeExecutable: config.claudePath || undefined,
-      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1' }),
+      env: childEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1', CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', /* the captain may take hours to help */ CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: '100000000' }),
       model: this.model || undefined, effort: (this.effort || undefined) as any, permissionMode: this.mode as any,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: this.append ?? extensions.append?.(this) } as any,
       // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
@@ -317,6 +318,8 @@ export class Thread extends EventEmitter {
     const need = failed ? '' : this.need || (this.human ? questionIn(text) : '')
     this.need = ''
     if (need) { run('update threads set needs=?, needs_at=? where id=?', need, Date.now(), this.id); changed('attention') }
+    // Nobody waits for help any more once the turn is over.
+    for (const a of [...this.asks.values()]) if (a.kind === 'help') a.resolve({ behavior: 'deny', message: 'The turn ended.' })
     this.interrupted = false; this.retry = ''
     this.set('ready')
     if (!this.agentId && this.chain !== undefined) extensions.spent?.(cost)
@@ -328,7 +331,7 @@ export class Thread extends EventEmitter {
 
   private ask(tool: string, input: any, o: any): Promise<PermissionResult> {
     return new Promise(resolve => {
-      const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission'
+      const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : tool === HELP ? 'help' : 'permission'
       const id = o.requestId ?? randomUUID()
       const done = (r: PermissionResult) => {
         if (!this.asks.delete(id)) return
@@ -338,16 +341,19 @@ export class Thread extends EventEmitter {
       this.asks.set(id, { id, kind, tool, input, title: o.title, description: o.description, reason: o.decisionReason, canAlways: !!o.suggestions?.length && !o.suppressAlwaysAllowRule, suggestions: o.suggestions, at: Date.now(), thread: this.id, resolve: done })
       o.signal?.addEventListener('abort', () => done({ behavior: 'deny', message: 'Stopped.' }))
       this.set('waiting'); this.announce(); changed('asks')
-      emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
+      emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : kind === 'help' ? `${this.title()} needs a hand` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
     })
   }
+  /** Something only the person can do. It stands still until they did it, or said that they will not. */
+  async help(input: { need: string; why: string; command?: string }, signal?: AbortSignal) { const r = await this.ask(HELP, input, { signal }); return r.behavior === 'allow' ? { done: true, words: String(r.updatedInput?.said ?? '') } : { done: false, words: r.message } }
   /** Asks the person for a yes to something Figment itself will carry out. */
   async consent(tool: string, input: any, title: string, description: string, signal?: AbortSignal) { const r = await this.ask(tool, input, { title, description, signal }); return r.behavior === 'allow' ? { yes: true, words: '' } : { yes: false, words: r.message } }
   answer(askId: string, a: { decision: 'allow' | 'always' | 'deny'; message?: string; answers?: Record<string, string>; mode?: Mode }) {
     const ask = this.asks.get(askId)
     if (!ask) throw new Problem('That request was already answered.', 409)
-    if (a.decision === 'deny') return ask.resolve({ behavior: 'deny', message: a.message?.trim() || (ask.kind === 'plan' ? 'The user wants the plan changed. Ask what to change.' : 'The user declined this. Do not retry it as it is.') })
+    if (a.decision === 'deny') return ask.resolve({ behavior: 'deny', message: a.message?.trim() || (ask.kind === 'plan' ? 'The user wants the plan changed. Ask what to change.' : ask.kind === 'help' ? 'They gave no reason.' : 'The user declined this. Do not retry it as it is.') })
     if (ask.kind === 'question') return ask.resolve({ behavior: 'allow', updatedInput: { ...ask.input, answers: a.answers ?? {} } })
+    if (ask.kind === 'help') return ask.resolve({ behavior: 'allow', updatedInput: { said: a.message?.trim() ?? '' } })
     const mode = a.mode && MODES.includes(a.mode) ? a.mode : ask.kind === 'plan' ? 'acceptEdits' : undefined
     if (mode) { this.mode = mode; this.save({ mode }) }
     ask.resolve({ behavior: 'allow', updatedInput: ask.input, updatedPermissions: [...(a.decision === 'always' ? (ask.suggestions ?? []).map(s => ({ ...s, destination: 'session' })) : []), ...(mode ? [{ type: 'setMode', mode, destination: 'session' } as any] : [])] })

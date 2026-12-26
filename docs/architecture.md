@@ -91,6 +91,7 @@ A task is the unit of work. The unit of what passes between the crew and you is 
 | `permission` | A tool that needs a yes | Allow once, allow for this session, refuse | The session stops |
 | `question` | `AskUserQuestion` | Answer, skip | The session stops |
 | `plan` | A session in plan mode | Approve, ask for changes, hand over | The session stops |
+| `help` | `ask_for_help`: something only you can do | Done, I won't do this | The session stops, or its turn ends |
 | `review` | A task that was handed in, unless a lead on duty has its review | Accept, send back | The task is moved or deleted |
 | `blocked` | A task that failed, was stopped or cannot go on | Run again, give up | The task is moved or deleted |
 | `approval` | The approval step of a workflow | Approve, send back | The workflow is stopped or goes back |
@@ -131,6 +132,12 @@ On the first visit to the bridge the captain is asked for a name and a picture. 
 Every session is a Claude process of its own, and so is every task the crew carries out. How many run at once follows the machine: four for each processor core, two of them kept for the captain, and none that would leave less than a tenth of the memory. Settings > Parallel work changes the numbers. An agent takes as many tasks as fit, unless it keeps one long conversation or writes the log. A run that waits for the captain does not count towards the crew's share.
 
 Tasks of one agent may meet in one folder. Agents are told so, and what else is under way there; with "Own worktree for each task" they cannot get in each other's way at all.
+
+## When an agent needs a hand
+
+Some things only the captain can do: run a command that was refused to the agent, sign in, grant access, click something on another site. For those a session has `ask_for_help` (`server/help.ts`). It keeps its work in hand and waits, as it does for a question, and goes on in the same turn with the answer. If it asks for a command, the card offers a terminal in the agent's folder with the command typed in. It never starts by itself: the captain presses Enter. A command with line breaks or invisible characters is refused, because it could run or hide something before it is read. The captain chooses whether the agent sees what the terminal shows. The terminal stays open afterwards, under Files.
+
+The time limit of a run does not count while it waits for the captain. A restart of Figment ends the wait; the agent then goes on with its task and can ask again.
 
 ## When a conversation needs the captain
 

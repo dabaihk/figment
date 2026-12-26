@@ -17,6 +17,7 @@ const WAYS: { [K in Kind]: Record<keyof (typeof CARDS)[K]['acts'], Do> } = {
     skip: c => say(c, { decision: 'deny', message: 'The user skipped the question. Use your own judgement and say what you assumed.' }),
   },
   plan: { approve: c => say(c, { decision: 'allow' }), change: (c, message) => say(c, { decision: 'deny', message }) },
+  help: { done: (c, message) => say(c, { decision: 'allow', message }), wont: (c, message) => say(c, { decision: 'deny', message }) },
   review: { accept: (c, note) => review(id(c), 'accept', note), reject: (c, note) => review(id(c), 'reject', note) },
   blocked: {
     again: (c, note) => {

@@ -58,7 +58,7 @@ export function Terminals({ cwd }: { cwd?: string }) {
   return <div style={{ display: 'flex', flexDirection: 'column', height: '100%', minHeight: 0, flex: 1 }}><div className="row" style={{ padding: '7px 10px', borderBottom: '1px solid var(--line)' }}><div className="tabs grow">{terms.map(t => <button key={t.id} role="tab" aria-selected={t.id === cur?.id} onClick={() => set(t.id)} title={t.cwd}>{t.title}</button>)}</div><Button small kind="quiet" icon={L.Plus} title="New terminal" onClick={open} />{cur && <Button small kind="quiet" icon={L.Trash2} title="Close this terminal" onClick={() => attempt(() => api('DELETE', `/api/terms/${cur.id}`))} />}</div>
     {cur ? <Term key={cur.id} id={cur.id} /> : <Empty icon={L.SquareTerminal} title="No terminal open" action={<Button icon={L.Plus} onClick={open}>Open a terminal</Button>}>A shell on the server{cwd ? `, in ${folder(cwd)}` : ''}. It stays open when you leave this page.</Empty>}</div>
 }
-function Term({ id }: { id: string }) {
+export function Term({ id }: { id: string }) {
   const at = useRef<HTMLDivElement>(null)
   useEffect(() => {
     let x: X | undefined, off = () => {}, ro: ResizeObserver | undefined, gone = false

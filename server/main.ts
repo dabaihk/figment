@@ -15,6 +15,7 @@ import { clearUp } from './processes.ts'
 import * as trig from './triggers.ts'
 import * as files from './files.ts'
 import * as term from './term.ts'
+import * as help from './help.ts'
 import * as self from './self.ts'
 import * as stats from './stats.ts'
 import * as attention from './attention.ts'
@@ -94,7 +95,8 @@ on('POST', '/api/threads/:id/send', c => T.thread(c.p[0]).send(String(c.body.tex
 on('POST', '/api/threads/:id/stop', c => T.thread(c.p[0]).stop())
 on('POST', '/api/threads/:id/close', c => T.thread(c.p[0]).close())
 on('POST', '/api/threads/:id/configure', c => T.thread(c.p[0]).configure(c.body))
-on('POST', '/api/threads/:id/asks/:id', c => T.thread(c.p[0]).answer(c.p[1], c.body))
+on('POST', '/api/threads/:id/asks/:id', c => T.thread(c.p[0]).answer(c.p[1], c.body.terminal ? { ...c.body, message: help.withOutput(c.p[0], c.p[1], c.body.message) } : c.body))
+on('POST', '/api/threads/:id/asks/:id/terminal', c => help.openTerminal(c.p[0], c.p[1]))
 on('POST', '/api/threads/:id/fork', async c => ({ id: await branches.fork(c.p[0], c.body.upTo) }))
 on('POST', '/api/threads/:id/side', async c => ({ id: await branches.side(c.p[0], String(c.body.text ?? ''), c.body.images ?? [], c.body.upTo) }))
 on('POST', '/api/threads/:id/back', c => branches.bringBack(c.p[0], c.body.how === 'summary' ? 'summary' : 'answer'))

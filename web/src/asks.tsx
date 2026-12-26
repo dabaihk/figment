@@ -1,8 +1,9 @@
 import { useState } from 'react'
 import * as L from 'lucide-react'
-import { api, attempt, type Ask } from './store.ts'
+import { api, attempt, useApi, type Ask } from './store.ts'
 import { Button, MODES } from './ui.tsx'
-import { Md } from './content.tsx'
+import { CopyButton, Md } from './content.tsx'
+import { Term } from './panels.tsx'
 import { say } from './voice.ts'
 import { FollowUp } from './followup.tsx'
 import { describe, ToolInput } from './tools.tsx'
@@ -24,8 +25,19 @@ export function AskCard({ ask, cwd, by, compact, onDone }: { ask: Ask; cwd: stri
   if (ask.kind === 'plan') return <section className="ask" aria-label="Plan to approve"><header><L.Map size={18} /><h3>Approve this plan?</h3></header>
     <div className="plan" style={compact ? { maxHeight: '38vh' } : undefined}><Md text={ask.input.plan ?? 'The plan is in the messages above.'} cwd={cwd} /></div>{refuse}
     <footer><Button kind="main" icon={MODES.acceptEdits.icon} busy={busy} onClick={() => send({ decision: 'allow', mode: 'acceptEdits' })}>{say.approve}, accept edits</Button><Button busy={busy} icon={MODES.default.icon} onClick={() => send({ decision: 'allow', mode: 'default' })}>Approve, ask first</Button><Button busy={busy} icon={MODES.auto.icon} onClick={() => send({ decision: 'allow', mode: 'auto' })}>Approve, auto</Button>{ask.input.plan && <FollowUp of={`ask:${ask.id}`} by={by} plan disabled={busy} onDone={() => onDone?.()} />}{!noting && <Button kind="quiet" onClick={() => setNoting(true)}>Ask for changes</Button>}</footer></section>
+  if (ask.kind === 'help') return <Help ask={ask} cwd={cwd} busy={busy} send={send} />
   const d = describe(ask.tool, ask.input, cwd)
   return <section className="ask" aria-label="Permission request"><header><d.icon size={18} /><div className="grow"><h3>{ask.title || `Allow ${ask.tool}?`}</h3>{(ask.description || ask.reason) && <p className="muted" style={{ fontSize: 13 }}>{ask.description || ask.reason}</p>}</div></header>
     <ToolInput name={ask.tool} input={ask.input} cwd={cwd} />{refuse}
     <footer><Button kind="main" icon={L.Check} busy={busy} onClick={() => send({ decision: 'allow' })}>Allow once</Button>{ask.canAlways && <Button busy={busy} onClick={() => send({ decision: 'always' })}>Allow for this session</Button>}{!noting && <Button kind="quiet" onClick={() => setNoting(true)}>Refuse</Button>}</footer></section>
+}
+/** Something only the captain can do. A command is typed into a terminal here, and runs when they press Enter. */
+function Help({ ask, cwd, busy, send }: { ask: Ask; cwd: string; busy: boolean; send: (body: any) => Promise<void> }) {
+  const { need, why, command } = ask.input, [note, setNote] = useState(''), [show, setShow] = useState(true), terms = useApi<{ id: string }[]>(command ? '/api/terms' : null, ['terms']).data
+  const term = terms?.some(t => t.id === ask.term) ? ask.term : undefined
+  return <section className="ask" aria-label="Request for help"><header><L.HandHelping size={18} /><div className="grow"><h3>{need}</h3></div></header><Md text={why} cwd={cwd} />
+    {command && !term && <div className="md"><pre><CopyButton text={() => command} /><code>{command}</code></pre></div>}
+    {term && <><div className="ask-term"><Term key={term} id={term} /></div><p className="muted" style={{ fontSize: 13 }}>Press Enter in the terminal to run it.</p><label className="row" style={{ gap: 8 }}><input type="checkbox" checked={show} onChange={e => setShow(e.target.checked)} />Send what the terminal shows along with “Done”</label></>}
+    <textarea rows={2} value={note} onChange={e => setNote(e.target.value)} placeholder="A word with it (optional)" aria-label="Note" />
+    <footer><Button kind="main" icon={L.Check} busy={busy} onClick={() => send({ decision: 'allow', message: note, terminal: !!term && show })}>Done</Button>{command && !term && <Button icon={L.SquareTerminal} disabled={busy || !terms} onClick={() => attempt(() => api('POST', `/api/threads/${ask.thread}/asks/${ask.id}/terminal`))}>Open in a terminal</Button>}<Button kind="quiet" disabled={busy} onClick={() => send({ decision: 'deny', message: note })}>I won’t do this</Button></footer></section>
 }

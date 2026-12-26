@@ -71,7 +71,7 @@ export function useApi<T = any>(path: string | null, what: string[] = []) {
 
 // ---------------------------------------------------------------- threads
 export type Item = { id: string; kind: 'user' | 'text' | 'thinking' | 'tool' | 'notice' | 'result'; ts: number; parent?: string; text?: string; images?: string[]; live?: boolean; tone?: string; tool?: { name: string; input: any; result?: string; images?: string[]; error?: boolean; done?: boolean; elapsed?: number; clipped?: boolean }; meta?: any }
-export type Ask = { id: string; kind: 'permission' | 'question' | 'plan'; tool: string; input: any; title?: string; description?: string; reason?: string; canAlways: boolean; at: number; thread: string }
+export type Ask = { id: string; kind: 'permission' | 'question' | 'plan' | 'help'; tool: string; input: any; title?: string; description?: string; reason?: string; canAlways: boolean; at: number; thread: string; term?: string }
 export type View = { id: string; state: 'rest' | 'starting' | 'running' | 'waiting' | 'ready'; model: string; effort: string; mode: string; cwd: string; asks: Ask[]; background: { id: string; label: string; kind: string }[]; context: { used: number; max: number }; retry: string; branches: any[]; agentId?: string; taskId?: number; live: boolean; external: { status: string; app: string; pid: number } | null; queue: { id: number; text: string; images: number }[] }
 export function useThread(id: string) {
   const [, tick] = useReducer(n => n + 1, 0)

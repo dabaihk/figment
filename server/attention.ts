@@ -19,6 +19,7 @@ export const CARDS = {
   permission: { level: 'decide', ask: 'What to do instead (optional)', acts: { allow: { label: 'Allow once' }, always: { label: 'Allow for this session' }, deny: { label: 'Refuse', note: 'may' } } },
   question: { level: 'decide', ask: 'Your answer', acts: { answer: { label: 'Answer', note: 'must' }, skip: { label: 'Skip, let Claude decide' } } },
   plan: { level: 'decide', ask: 'What should change?', acts: { approve: { label: 'Approve' }, change: { label: 'Ask for changes', note: 'must' } } },
+  help: { level: 'decide', ask: 'A word with it (optional)', acts: { done: { label: 'Done', note: 'may', said: 'On it again' }, wont: { label: 'I won’t do this', note: 'may' } } },
   review: { level: 'decide', ask: 'A note for the agent (needed to send it back)', acts: { accept: { label: 'Accept', note: 'may' }, reject: { label: 'Send back', note: 'must' } } },
   blocked: { level: 'decide', ask: 'What should the agent do? It is sent with the task when it runs again.', acts: { again: { label: 'Run again', note: 'may', said: 'It will run again' }, cancel: { label: 'Give up on it', note: 'may', said: 'Task canceled' } } },
   approval: { level: 'decide', ask: 'A note. It goes on with the work.', acts: { approve: { label: 'Approve', note: 'may' }, reject: { label: 'Send back', note: 'may' } } },
@@ -71,7 +72,7 @@ export function cards(project: string): Card[] {
   for (const a of pendingAsks()) {
     const t = thread(a.thread); if (t.project !== project) continue
     const task = t.taskId && t.agentId ? one('select id, title, priority from tasks where id=?', t.taskId) : undefined
-    const line = a.kind === 'question' ? a.input.questions?.[0]?.question ?? 'A question' : a.kind === 'plan' ? 'A plan to approve' : a.title || `Wants to use ${a.tool}${a.input?.command ? `: ${a.input.command}` : a.input?.file_path ? `: ${a.input.file_path}` : ''}`
+    const line = a.kind === 'question' ? a.input.questions?.[0]?.question ?? 'A question' : a.kind === 'plan' ? 'A plan to approve' : a.kind === 'help' ? a.input.need : a.title || `Wants to use ${a.tool}${a.input?.command ? `: ${a.input.command}` : a.input?.file_path ? `: ${a.input.file_path}` : ''}`
     items.push({ key: `ask:${a.id}`, kind: a.kind, priority: task?.priority ?? 2, title: task ? task.title : t.title(), line: String(line).slice(0, 240), since: a.at, agent: t.agentId ?? null, task: task?.id ?? null, thread: a.thread, report: null, ask: a, holds: task ? holds(task.id) : 0, unread: true, link: main(a.thread) })
   }
   for (const t of all(`select t.*, r.summary, r.thread_id, r.error from tasks t left join runs r on r.id=(select max(id) from runs where task_id=t.id) where t.project=? and (t.status in ('review','blocked') or (t.unread=1 and t.status='done'))`, project)) {
