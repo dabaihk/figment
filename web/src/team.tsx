@@ -60,7 +60,7 @@ function Rights({ f, p }: { f: Partial<Agent>; p: (v: Partial<Agent>) => void })
 const TABS: [string, string, Icon][] = [['tasks', 'Tasks', L.ListTodo], ['sessions', 'Sessions', L.MessagesSquare], ['memory', 'Memory', L.Brain], ['permissions', 'Permissions', L.KeyRound], ['results', 'Results', L.ChartNoAxesColumn]]
 const OPEN = ['running', 'review', 'blocked', 'ready', 'inbox']
 function TaskLine({ t }: { t: Task }) {
-  return <div><StatusChip s={t.status} /><Link to={`/tasks/${t.id}`} className="grow">{t.title}</Link>{t.thread_id && <Link to={`/threads/${t.thread_id}`} className="muted">Session</Link>}<time>{ago(t.updated_at)}</time></div>
+  return <div><StatusChip s={t.status} /><Link to={`/tasks/${t.id}`} className="grow">{t.title}</Link>{t.thread_id && (t.sessions > 1 ? <Link to={`/tasks/${t.id}`} className="muted">{t.sessions} sessions</Link> : <Link to={`/threads/${t.thread_id}`} className="muted">Session</Link>)}<time>{ago(t.updated_at)}</time></div>
 }
 function AgentTabs({ a, trig, tasks, runs, perf }: { a: Agent; trig: any[]; tasks: Task[]; runs?: Run[]; perf: any }) {
   const { q } = useRoute(), tab = TABS.some(t => t[0] === q.get('tab')) ? q.get('tab')! : 'tasks', mine = useThreads()?.filter(t => t.agentId === a.id && !t.archived)
@@ -81,11 +81,15 @@ function SessionsOf({ rows, tasks, trig }: { rows: ReturnType<typeof useThreads>
   if (!rows) return <Loading />
   return <section className="sec">{rows.length ? <div className="card feed">{rows.slice(0, 50).map(r => { const t = tasks.find(x => x.id === r.taskId), of = trig.find(x => x.id === t?.trigger_id); return <div key={r.id}><span className={`dot ${stateOf(r)}`} style={{ marginTop: 7 }} /><span className="grow"><Link to={`/threads/${r.id}`}>{r.title}</Link><small className="muted" style={{ display: 'block' }}>{r.taskId ? <Link to={`/tasks/${r.taskId}`}>T-{r.taskId}</Link> : 'Without a task'}{of && <>, of <Link to={`/triggers/${of.id}`}>{of.name}</Link></>}</small></span><time>{ago(r.active)}</time></div> })}</div> : <p className="muted">No sessions yet. Each task it works on gets one.</p>}{rows.length > 50 && <p className="muted" style={{ marginTop: 8 }}><Link to="/threads?list">All sessions</Link></p>}</section>
 }
+type Note = { id: number; text: string; scope: string; author: string; created_at: number; about: { title: string; href: string } | null }
 function MemoryOf({ a }: { a: Agent }) {
-  const notes = useApi<{ id: number; text: string; author: string; created_at: number }[]>(`/api/agents/${a.id}/memory`, ['agents']).data, [v, set] = useState('')
+  const all = useApi<Note[]>(`/api/agents/${a.id}/memory`, ['agents', 'tasks']).data, [v, set] = useState(''), work = [...new Set((all ?? []).map(n => n.scope).filter(Boolean))].map(k => all!.filter(n => n.scope === k))
   const add = () => v.trim() && attempt(() => api('POST', `/api/agents/${a.id}/memory`, { text: v })).then(r => { if (r) set('') })
-  return <section className="sec"><p className="muted" style={{ marginBottom: 10 }}>{a.name} reads these notes at the start of every task, and adds and removes some by itself.</p>{notes && notes.length > 0 && <div className="card feed">{notes.map(n => <div key={n.id}><span className="grow" style={{ whiteSpace: 'pre-wrap' }}>{n.text}<small className="muted" style={{ display: 'block' }}>{n.author === 'you' ? 'You' : n.author}, {when(n.created_at)}</small></span><Button small kind="quiet" icon={L.X} title="Forget this" onClick={() => attempt(() => api('DELETE', `/api/agents/${a.id}/memory/${n.id}`))} /></div>)}</div>}
+  const List = (notes: Note[]) => <div className="card feed">{notes.map(n => <div key={n.id}><span className="grow" style={{ whiteSpace: 'pre-wrap' }}>{n.text}<small className="muted" style={{ display: 'block' }}>{n.author === 'you' ? 'You' : n.author}, {when(n.created_at)}</small></span><Button small kind="quiet" icon={L.X} title="Forget this" onClick={() => attempt(() => api('DELETE', `/api/agents/${a.id}/memory/${n.id}`))} /></div>)}</div>
+  const own = (all ?? []).filter(n => !n.scope)
+  return <><section className="sec"><header><h2>In every task</h2></header><p className="muted" style={{ marginBottom: 10 }}>{a.name} starts each task with its role, goal and instructions, and these notes. It adds, merges and removes notes by itself.</p>{own.length > 0 && List(own)}
     <div className="row" style={{ marginTop: 10 }}><input value={v} maxLength={1000} onChange={e => set(e.target.value)} aria-label="Something to remember" placeholder={`Something ${a.name} should always know`} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) void add() }} /><Button disabled={!v.trim()} onClick={add}>Remember</Button></div></section>
+    <section className="sec"><header><h2>In one task</h2></header><p className="muted" style={{ marginBottom: 10 }}>Notes on a task come with each of its sessions, and with every turn of a recurring task.{all && !work.length && ' None yet.'}</p>{work.map(ns => <div key={ns[0].scope} style={{ marginBottom: 12 }}><p style={{ marginBottom: 6 }}>{ns[0].about ? <Link to={ns[0].about.href}><b>{ns[0].about.title}</b></Link> : <b>A task that is gone</b>}</p>{List(ns)}</div>)}</section></>
 }
 function RightsOf({ a }: { a: Agent }) {
   const [f, set] = useState<Partial<Agent>>({ mode: a.mode, allow: a.allow })

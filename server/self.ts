@@ -4,27 +4,47 @@ import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { all, insert, one, run } from './db.ts'
 import { changed, emit } from './bus.ts'
-import { agentById, briefings, callerOf, guard, outranks, saveAgent, toolsFor } from './team.ts'
+import { agentById, briefings, callerOf, guard, handOver, outranks, saveAgent, toolsFor } from './team.ts'
 import { MODES, Problem, type Thread } from './threads.ts'
 
-const NOTES = 60, LONG = 1000
-export const memory = (agent: string) => all('select * from memories where agent_id=? order by id', agent)
-export function remember(agent: string, text: string, by = 'you', task: number | null = null) {
+// Memory has a level for each layer. The agent's own notes come with all its tasks. Notes on a piece of work come with every
+// session of that task, and with each turn of a recurring one. What a single session knows ends with it, unless it is handed over.
+const ROOM = { me: 60, task: 30 }, LONG = 1000
+type Note = { id: number; agent_id: string; scope: string; text: string; author: string; task_id: number | null; created_at: number }
+const inScope = (agent: string, scope: string) => (scope ? all('select * from memories where scope=? order by id', scope) : all(`select * from memories where agent_id=? and scope='' order by id`, agent)) as Note[]
+const scopeOf = (task: number) => { const t = one('select trigger_id from tasks where id=?', task); return t?.trigger_id ? `order:${t.trigger_id}` : `task:${task}` }
+export const notesOn = (task: number) => inScope('', scopeOf(task))
+/** Everything an agent noted, with the piece of work a note is about. */
+export const allNotes = (agent: string) => (all('select * from memories where agent_id=? order by scope, id', agent) as Note[]).map(n => {
+  const [kind, id] = n.scope.split(':'), about = kind === 'task' ? one('select title from tasks where id=?', Number(id))?.title : kind === 'order' ? one('select name from triggers where id=?', id)?.name : undefined
+  return { ...n, about: about === undefined ? null : { title: String(about), href: kind === 'task' ? `/tasks/${id}` : `/triggers/${id}` } }
+})
+export function remember(agent: string, text: string, by = 'you', task: number | null = null, scope = '', replaces: number[] = []) {
   agentById(agent); text = text.trim()
   if (!text) throw new Problem('Write down what to remember.')
   if (text.length > LONG) throw new Problem(`Keep a note under ${LONG} characters.`)
-  const same = one('select * from memories where agent_id=? and text=?', agent, text); if (same) return same
-  if (memory(agent).length >= NOTES) throw new Problem(`The memory holds ${NOTES} notes. Remove one that no longer matters first.`)
-  const id = insert('memories', { agent_id: agent, text, author: by, task_id: task, created_at: Date.now() })
-  changed('agents'); return one('select * from memories where id=?', id)!
+  const here = inScope(agent, scope), room = scope ? ROOM.task : ROOM.me, odd = replaces.find(id => !here.some(n => n.id === id))
+  if (odd !== undefined) throw new Problem(`Note ${odd} is not there to be replaced.`, 404)
+  const kept = here.filter(n => !replaces.includes(n.id)), same = kept.find(n => n.text === text)
+  if (!same && kept.length >= room) throw new Problem(`There is room for ${room} notes. Put several into one with replaces, or forget one that no longer matters.`)
+  for (const id of replaces) run('delete from memories where id=?', id)
+  const id = same?.id ?? insert('memories', { agent_id: agent, scope, text, author: by, task_id: task, created_at: Date.now() })
+  changed('agents', 'tasks'); return one('select * from memories where id=?', id)!
 }
-export function forget(agent: string, id: number) {
-  if (!run('delete from memories where id=? and agent_id=?', id, agent).changes) throw new Problem('That note does not exist.', 404)
-  changed('agents')
+/** `scope` is the work under way: notes on it can be another agent's, who had the task before. */
+export function forget(agent: string, id: number, scope = '') {
+  if (!run(`delete from memories where id=? and (agent_id=? or (scope<>'' and scope=?))`, id, agent, scope).changes) throw new Problem('That note does not exist.', 404)
+  changed('agents', 'tasks')
 }
 
 // With the assignment, not in the system prompt: a new note must not cost a long conversation its cache.
-briefings.push((_t, a) => { const notes = memory(a.id); return notes.length ? `## Your memory\nNotes from your earlier tasks. They may be out of date.\n${notes.map(n => `- [${n.id}] ${n.text.replace(/\s*\n\s*/g, ' ')}`).join('\n')}` : '' })
+const listed = (notes: Note[]) => notes.map(n => `- [${n.id}] ${n.text.replace(/\s*\n\s*/g, ' ')}`).join('\n')
+briefings.push((t, a) => {
+  const mine = inScope(a.id, ''), work = notesOn(t.id)
+  return [mine.length && `## Your memory\nNotes from your earlier tasks. They may be out of date.\n${listed(mine)}`,
+    work.length && `## Notes on this ${t.trigger_id ? 'recurring task' : 'task'}\nWritten in its earlier sessions.\n${listed(work)}`,
+    !t.cap && ['task', 'checkin'].includes(t.kind) && `## Before you hand in\nIf you learned something that later tasks need and cannot find elsewhere, keep it with \`remember\`. If a note above turned out wrong, \`forget\` it. Most tasks need neither.`].filter(Boolean).join('\n\n')
+})
 
 /** Work asked for by somebody with fewer rights must not leave words behind that later work with more rights obeys. */
 function own(t: Thread) {
@@ -33,10 +53,18 @@ function own(t: Thread) {
   return { a, task }
 }
 toolsFor.push(t => [
-  tool('remember', 'Adds a note to your own memory, which you see at the start of every task. For what your later tasks need and cannot find in the code or on the board: how the person wants things, what you learned the hard way. One fact per note. Never a secret.', { note: z.string() },
-    guard(a => { const me = own(t); return `Noted as ${remember(me.a.id, a.note, me.a.name, me.task).id}.` })),
-  tool('forget', 'Removes a note from your own memory, because it is wrong or no longer matters.', { note: z.number().int().describe('Its number, as in your memory') },
-    guard(a => { forget(own(t).a.id, a.note); return 'Forgotten.' })),
+  tool('remember', 'Adds a note to your memory. For what you need later and cannot find in the code or on the board: how the person wants things, what you learned the hard way. One fact per note. Never a secret.', {
+    note: z.string(), about: z.enum(['me', 'task']).optional().describe('me: you see it at the start of all your tasks. task: only in the later sessions of this task, and the next times if it is a recurring one. Left out: me'),
+    replaces: z.array(z.number().int()).max(20).optional().describe('Numbers of notes at the same level that this one takes the place of: to correct one, or to put several into one'),
+  }, guard(a => {
+    const me = own(t); if (a.about === 'task' && !me.task) throw new Problem('There is no task here to note it on.')
+    return `Noted as ${remember(me.a.id, a.note, me.a.name, me.task, a.about === 'task' ? scopeOf(me.task!) : '', a.replaces).id}.`
+  })),
+  tool('forget', 'Removes a note from your memory or from the notes on this task, because it is wrong or no longer matters.', { note: z.number().int().describe('Its number, as in your assignment') },
+    guard(a => { const me = own(t); forget(me.a.id, a.note, me.task ? scopeOf(me.task) : ''); return 'Forgotten.' })),
+  tool('new_session', 'Goes on with your current task in a new, empty session. Use it when this conversation has grown long and most of it no longer matters, or when the next part of the task needs a clear head. The next session gets the assignment again, your memory, the notes on the task and what you write here, and nothing else. For a detour that comes back here use side_chat; for work that stands on its own use create_task.', {
+    handover: z.string().describe('What is done, what is left, what was decided and why, and where things are: files, branches, commands. Markdown'),
+  }, guard(a => { handOver(t, a.handover); return 'The task goes on in a new session once your turn ends. End your turn now.' })),
   tool('my_permissions', 'Shows what you may do without asking.', {}, guard(() => { const a = agentById(t.agentId!); return { mode: a.mode, allowed_without_asking: a.allow } })),
   tool('change_permissions', 'Changes what you may do without asking, from your next task on. What you give up needs no answer. What you ask for goes to the person, and this waits for their answer: ask only for what your tasks need again and again, as narrow as it can be.', {
     allow: z.array(z.string().max(200)).max(20).optional().describe('Tools or commands to add, such as WebSearch or Bash(npm test:*)'), drop: z.array(z.string()).optional().describe('Rules to give up, exactly as my_permissions shows them'),

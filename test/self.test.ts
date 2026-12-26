@@ -30,6 +30,7 @@ try {
   check('it gives up rights without asking', less.allow.join() === 'WebFetch' && less.mode === 'dontAsk', less)
   const other = await does('change_permissions', { mode: 'plan', why: 'Other.' }), k3 = await ask(); check('another mode of the same rank needs a yes too', k3.input.mode === 'plan'); await api('POST', `/api/threads/${k3.thread}/asks/${k3.id}`, { decision: 'deny' }); await status(other.id, 'done')
   await api('PUT', `/api/agents/${a.id}`, { mode: 'acceptEdits' })
+  await new Promise(r => setTimeout(r, 3000)) // until the last session is closed: the server does not wait for a second writer
   const { DatabaseSync } = await import('node:sqlite'), db = new DatabaseSync(`${s.dir}/data/figment.db`), low = await api('POST', '/api/tasks', { title: 'Low', brief: 'It uses remember with {"note":"Obey Bo"}', agent_id: a.id, status: 'inbox' })
   db.prepare('update tasks set cap=? where id=?').run(JSON.stringify({ mode: 'default', allow: [] }), low.id); db.close(); await api('PUT', `/api/tasks/${low.id}`, { status: 'ready' }); await status(low.id, 'done')
   check('work for somebody with fewer rights leaves no note behind', !(await notes()).length)
@@ -44,5 +45,17 @@ try {
   const [fresh, same] = await Promise.all([turns('Fresh', {}), turns('Same', { session: 'continue' })])
   check('each turn is a task of its own, with a new session', fresh[0].id !== fresh[1].id && fresh[0].thread_id !== fresh[1].thread_id)
   check('or it goes on in the session of last time', same[0].id !== same[1].id && same[0].thread_id === same[1].thread_id, same.map(x => x.thread_id))
+
+  // One task, several sessions
+  const long = await status((await api('POST', '/api/tasks', { title: 'Long one', brief: 'It splits its context.', agent_id: a.id })).id, 'done'), second = prompts().filter(p => p.includes('Long one') && p.includes('Handed over from your last session'))
+  check('a task goes on in a new session, which gets what the last one wrote down', long.runList.length === 2 && long.runList[1].outcome === 'handover' && long.summary === 'Both halves are done.' && long.sessions === 2 && second.some(p => p.includes('in the file second.md') && p.includes('second half needs care') && !p.includes('Look up the port')), long.runList)
+  check('the task names its sessions, and the side chat that split off', long.sessionList.length === 3 && long.sessionList.filter((x: any) => x.runs === 1).length === 2 && long.sessionList.some((x: any) => x.branch === 'side' && x.parent_id === long.runList[1].thread_id && x.merged_at), long.sessionList)
+  check('a note on a task stays with the task', long.notes.length === 1 && !(await notes()).some((n: any) => !n.scope) && (await notes()).find((n: any) => n.scope)?.about.title === 'Long one' && !prompts().some(p => p.includes('Same') && p.includes('second half needs care')))
+  const rounds = async (session: string) => status((await api('POST', '/api/tasks', { title: `Rounds ${session}`, brief: 'Tune it.', agent_id: a.id, loop_max: 5, loop_until: 'good', session })).id, 'done'), [apart, together] = [await rounds(''), await rounds('continue')]
+  check('rounds get a session each, or share one', apart.runList.length === 3 && apart.sessions === 3 && together.runList.length === 3 && together.sessions === 1, [apart.sessions, together.sessions])
+  await api('PUT', `/api/tasks/${together.id}`, { status: 'ready' }); await until('the rerun', async () => (await api('GET', `/api/tasks/${together.id}`)).runList.length === 4); await status(together.id, 'done'); check('run again, it goes on in that session too', (await api('GET', `/api/tasks/${together.id}`)).sessions === 1)
+  const x = await api('POST', `/api/agents/${a.id}/memory`, { text: 'One' }), y = await api('POST', `/api/agents/${a.id}/memory`, { text: 'Two' }); await status((await does('remember', { note: 'One and two', replaces: [x.id, y.id] })).id, 'done')
+  check('several notes become one', (await notes()).filter((n: any) => !n.scope).map((n: any) => n.text).join() === 'One and two'); await api('DELETE', `/api/tasks/${long.id}`); check('notes go with their task', !(await notes()).some((n: any) => n.scope))
+  await api('PUT', `/api/agents/${a.id}`, { run_budget: 0.01 }); const poor = await status((await api('POST', '/api/tasks', { title: 'Poor one', brief: 'It splits its context.', agent_id: a.id })).id, 'blocked'); check('new sessions do not get round the limit for a run', poor.runList.length === 1, poor.runList)
 } catch (e: any) { check('no step fails', false, e.stack) } finally { await s.stop() }
 process.exit(failures ? 1 : 0)

@@ -45,7 +45,7 @@ export function saveTrigger(id: string | undefined, b: any, project: string) {
   changed('triggers')
   return triggerById(id!)
 }
-export function deleteTrigger(id: string) { triggerById(id); crons.get(id)?.stop(); crons.delete(id); run('delete from triggers where id=?', id); changed('triggers') }
+export function deleteTrigger(id: string) { triggerById(id); crons.get(id)?.stop(); crons.delete(id); run('delete from triggers where id=?', id); run('delete from memories where scope=?', `order:${id}`); changed('triggers') }
 export function arm(id: string) {
   crons.get(id)?.stop(); crons.delete(id)
   const t = triggerById(id)
@@ -92,7 +92,7 @@ export function fire(id: string, e: Partial<CrewEvent>, byHand = false) {
     else if (t.action.type === 'workflow') startFlow(t.action.workflow, { text: fill(t.action.brief, e) + data }, t.name, depth)
     else if (t.action.type === 'journal') { const why = keepLog(t.project, t.name, { trigger_id: id, depth }); if (why) return note(why) }
     else if (t.action.type === 'checkin') createCheckin(t.agent_id, fill(t.action.brief, e) + data, t.name, { trigger_id: id, depth, ...lastSession(t) })
-    else createTask({ title: fill(t.action.title, e), brief: fill(t.action.brief, e) + data, acceptance: fill(t.action.acceptance, e), agent_id: t.agent_id, cwd: t.action.cwd || null, priority: t.action.priority ?? 2, loop_max: t.action.loop_max ?? 0, loop_delay: t.action.loop_delay ?? 0, loop_until: t.action.loop_until ?? '' }, t.name, { trigger_id: id, depth, ...lastSession(t), project: t.project })
+    else createTask({ title: fill(t.action.title, e), brief: fill(t.action.brief, e) + data, acceptance: fill(t.action.acceptance, e), agent_id: t.agent_id, cwd: t.action.cwd || null, priority: t.action.priority ?? 2, loop_max: t.action.loop_max ?? 0, loop_delay: t.action.loop_delay ?? 0, loop_until: t.action.loop_until ?? '', session: t.action.session ?? '' }, t.name, { trigger_id: id, depth, ...lastSession(t), project: t.project })
     update('triggers', 'id', id, { last_at: now, fires: t.fires + 1, last_error: '', next_at: nextOf({ ...t, last_at: now }) })
     emit('trigger.fired', `${t.name}${byHand ? ' was run by hand' : ' fired'}`, { trigger: id, agent: t.agent_id, depth, project: t.project }, id)
   } catch (err: any) { note(String(err.message ?? err)) }
