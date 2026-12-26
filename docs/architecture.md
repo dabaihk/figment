@@ -82,6 +82,26 @@ Four modules stand on the two layers. They use them through a few openings and a
 
 It also records how long work waited for you.
 
+### The life of a card
+
+A task is the unit of work. The unit of what passes between the crew and you is the **card**. Nothing stores a card: `cards()` derives it from the record it stands for, so it is there as long as that record waits and cannot outlive it. `CARDS` lists every kind, with every way out; `server/cards.ts` carries them out, and does not compile if one is missing.
+
+| Kind | Comes from | You settle it with | It also goes when |
+| --- | --- | --- | --- |
+| `permission` | A tool that needs a yes | Allow once, allow for this session, refuse | The session stops |
+| `question` | `AskUserQuestion` | Answer, skip | The session stops |
+| `plan` | A session in plan mode | Approve, ask for changes, hand over | The session stops |
+| `review` | A task that was handed in, unless a lead on duty has its review | Accept, send back | The task is moved or deleted |
+| `blocked` | A task that failed, was stopped or cannot go on | Run again, give up | The task is moved or deleted |
+| `approval` | The approval step of a workflow | Approve, send back | The workflow is stopped or goes back |
+| `setup` | `propose_setup` | Accept, decline | A later proposal of the same conversation replaces it |
+| `needs` | A conversation that ended with something for you | Answer, settled | You write there, or archive it |
+| `done`, `report`, `flow`, `message` | Results and messages | Read | You open or answer it |
+
+The steps are the same for all: it **appears**, may be **snoozed**, and is **settled** by you or **withdrawn** because what it stood for moved on. There is nothing to archive or delete: the record behind it stays where it belongs, on the task, the proposal, the run or the conversation, with your decision and note. The reports of a task are settled with its card.
+
+`GET /api/attention` sends each card with its `acts`, and `POST /api/attention/settle` takes `{ "key": …, "act": …, "note": … }`. The page draws the buttons from that, so a tab that is older than the server can still settle a kind it does not know. Such a tab also says that it is old.
+
 ## Side chats and forks
 
 `server/branches.ts` splits a conversation. A side chat is a copy with everything said so far, deals with one request, and is brought back as a note or discarded; the main transcript never holds its steps. A note is added without starting a turn, and Claude reads it with the next message. Claude has the same through the `side_chat` tool, which returns only the result. A side chat keeps the tools and the instructions of the main one, so what is cached of the conversation is used again.

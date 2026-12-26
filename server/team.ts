@@ -129,7 +129,9 @@ export function updateTask(id: number, body: any, by = 'you') {
   changed('tasks'); void dispatch()
   return t
 }
-function moved(t: any, by = '') { taskMoved(t); emit(t.status === 'done' ? 'task.done' : 'task.status', `${tag(t.id)} ${t.title} → ${t.status}`, facts(t), by) }
+function moved(t: any, by = '') { if (t.status !== 'review') dropReviews(t.id); taskMoved(t); emit(t.status === 'done' ? 'task.done' : 'task.status', `${tag(t.id)} ${t.title} → ${t.status}`, facts(t), by) }
+/** Nobody needs to review what is settled or gone. A review under way ends by itself. */
+function dropReviews(subject: number) { for (const r of all(`select id from tasks where subject_id=? and kind='review' and status in ('inbox','ready','blocked')`, subject)) setStatus(r.id, 'canceled') }
 function setStatus(id: number, status: Status, extra: Record<string, any> = {}) {
   update('tasks', 'id', id, { status, updated_at: Date.now(), ...(status === 'done' ? { done_at: Date.now() } : {}), ...extra })
   moved(taskById(id)); changed('tasks')
@@ -141,6 +143,7 @@ export function comment(id: number, author: string, body: string) {
 export function deleteTask(id: number) {
   const t = taskById(id)
   if (t.status === 'running') throw new Problem('Stop the task before deleting it.')
+  dropReviews(id)
   for (const table of ['comments', 'runs']) run(`delete from ${table} where task_id=?`, id)
   run('delete from memories where scope=?', `task:${id}`)
   run('delete from tasks where id=?', id); changed('tasks')
@@ -344,7 +347,7 @@ function ended(l: Live, r: TurnResult) {
   changed('runs', 'tasks')
 }
 /** A lead that finished without a verdict leaves the decision to the person. */
-function handBack(t: any) { const s = t.subject_id && taskById(t.subject_id); if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
+function handBack(t: any) { const s = t.subject_id && tasks('t.id=?', t.subject_id)[0]; if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
 async function stopRun(runId: number, _to: string) {
   const l = live.get(runId); if (!l) return
   l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }

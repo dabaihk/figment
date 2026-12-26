@@ -4,69 +4,107 @@
 //   loop:   everything else the team settles by itself. Counted in the digest, never shown as an item.
 import { all, one, run, update } from './db.ts'
 import { bus, changed } from './bus.ts'
-import { own, setOwn } from './projects.ts'
+import { own, projects, setOwn } from './projects.ts'
 import { plain } from './plain.ts'
 import { needless, pendingAsks, projectOfThread, thread } from './threads.ts'
 
 const now = () => Date.now()
+// ---------------------------------------------------------------- the kinds of card
+/** A way to settle a card. `note` says whether words go with it. `said` is what the page answers, if the usual words do not fit. */
+export type Act = { label: string; note?: 'may' | 'must'; said?: string }
+type Sort = { level: 'decide' | 'read'; /** What to write in the note. */ ask?: string; /** The first is the usual one. */ acts: Record<string, Act> }
+const read = { level: 'read', acts: { read: { label: 'Read' } } } satisfies Sort
+/** Every kind of card there is, and every way out of it. `server/cards.ts` carries them out, and does not compile if one is missing. */
+export const CARDS = {
+  permission: { level: 'decide', ask: 'What to do instead (optional)', acts: { allow: { label: 'Allow once' }, always: { label: 'Allow for this session' }, deny: { label: 'Refuse', note: 'may' } } },
+  question: { level: 'decide', ask: 'Your answer', acts: { answer: { label: 'Answer', note: 'must' }, skip: { label: 'Skip, let Claude decide' } } },
+  plan: { level: 'decide', ask: 'What should change?', acts: { approve: { label: 'Approve' }, change: { label: 'Ask for changes', note: 'must' } } },
+  review: { level: 'decide', ask: 'A note for the agent (needed to send it back)', acts: { accept: { label: 'Accept', note: 'may' }, reject: { label: 'Send back', note: 'must' } } },
+  blocked: { level: 'decide', ask: 'What should the agent do? It is sent with the task when it runs again.', acts: { again: { label: 'Run again', note: 'may', said: 'It will run again' }, cancel: { label: 'Give up on it', note: 'may', said: 'Task canceled' } } },
+  approval: { level: 'decide', ask: 'A note. It goes on with the work.', acts: { approve: { label: 'Approve', note: 'may' }, reject: { label: 'Send back', note: 'may' } } },
+  setup: { level: 'decide', ask: 'A note, such as what you would rather have', acts: { accept: { label: 'Accept', note: 'may', said: 'Accepted. It is in place.' }, decline: { label: 'Decline', note: 'may', said: 'Declined. Nothing was changed.' } } },
+  needs: { level: 'decide', ask: 'Your answer. The session goes on with it.', acts: { answer: { label: 'Answer', note: 'must', said: 'Sent' }, settled: { label: 'Settled', said: 'Settled' } } },
+  done: read, report: read, flow: read, message: read,
+} satisfies Record<string, Sort>
+export type Kind = keyof typeof CARDS
+
 // ---------------------------------------------------------------- how long work waited for the person
-export function waitStart(key: string, kind: string, agent: string | null, project: string) { if (!one('select 1 from waits where key=? and ended_at is null', key)) run('insert into waits(key, kind, agent_id, project, started_at) values(?,?,?,?,?)', key, kind, agent, project, now()) }
-export function waitEnd(key: string) { run('update waits set ended_at=? where key=? and ended_at is null', now(), key) }
+function waitStart(key: string, kind: string, agent: string | null, project: string) { if (!one('select 1 from waits where key=? and ended_at is null', key)) run('insert into waits(key, kind, agent_id, project, started_at) values(?,?,?,?,?)', key, kind, agent, project, now()) }
+function waitEnd(key: string) { run('update waits set ended_at=? where key=? and ended_at is null', now(), key) }
+
+/** Compares what is noted as waiting with the cards there are, so a wait ends with its card, however that came about. */
+function keepWaits() {
+  const open = new Set<string>()
+  for (const p of projects()) for (const c of cards(p.id)) if (c.level === 'decide') {
+    open.add(c.key); waitStart(c.key, c.kind, c.agent, p.id)
+    if (c.ask && c.task) run('update waits set task_id=? where key=? and task_id is null', c.task, c.key)
+  }
+  for (const w of all('select key from waits where ended_at is null')) if (!open.has(w.key)) waitEnd(w.key)
+}
+/** A lead who is on duty has the review in hand, or will. */
+const withLead = (task: number) => !!one(`select 1 from tasks r join agents a on a.id=r.agent_id where r.subject_id=? and r.kind='review' and a.archived=0 and (r.status='running' or (r.status='ready' and a.enabled=1))`, task)
+const standsStill = (t: any) => t.status === 'blocked' || (t.status === 'review' && !withLead(t.id))
 
 /** Called on every status change of a task. Returns whether it reaches the person. */
 export function taskMoved(t: any): boolean {
   const key = `task:${t.id}`
-  const a = t.agent_id ? one('select review, reports_to, surface from agents where id=?', t.agent_id) : undefined
-  const byLead = t.status === 'review' && a?.review === 'lead' && !!a.reports_to && !!one(`select 1 from tasks where subject_id=? and status in ('ready','running')`, t.id)
-  const decide = t.status === 'blocked' || (t.status === 'review' && !byLead)
+  const a = t.agent_id ? one('select surface from agents where id=?', t.agent_id) : undefined
+  const decide = standsStill(t), was = !!one('select 1 from waits where key=? and ended_at is null', key)
   if (decide) waitStart(key, t.status, t.agent_id, t.project); else waitEnd(key)
+  // The reports were on the card. Once it is settled they do not come back as something to read.
+  if (was && !decide) run('update reports set read_at=? where task_id=? and read_at is null', now(), t.id)
   const result = t.status === 'done' && t.runs > 0 && t.kind === 'task' && (['you', 'a session'].includes(t.created_by) || a?.surface === 'results' || t.priority <= 1) && one('select reviewed_by from runs where id=?', t.last_run)?.reviewed_by !== 'you'
   run('update tasks set unread=?, attention_at=? where id=?', decide || result ? 1 : 0, now(), t.id)
   if (decide) run('delete from snoozes where key=?', key)
   return decide || !!result
 }
 
-type Item = { key: string; level: 'decide' | 'read'; kind: string; priority: number; title: string; line: string; since: number; agent: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; unread: boolean; link: string; step?: number; body?: string }
+export type Card = Omit<Raw, 'level' | 'kind'> & { level: 'decide' | 'read'; kind: Kind; hint: string; acts: (Act & { id: string })[] }
+type Raw = { key: string; kind: Kind; priority: number; title: string; line: string; since: number; agent: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; unread: boolean; link: string; step?: number; body?: string }
 const none = { priority: 2, agent: null, task: null, thread: null, report: null, holds: 0, unread: true }
 /** A side chat opens beside the conversation it belongs to. */
 const main = (id: string) => { const r = one(`select parent_id from threads where id=? and branch='side'`, id); return r?.parent_id ? `/threads/${r.parent_id}?with=${id}` : `/threads/${id}` }
-export function queue(project: string) {
-  const items: Item[] = [], agents = new Map(all('select id, name from agents').map(a => [a.id, a.name]))
+/** Every card of a project. A card is not kept anywhere: it is there as long as what it stands for waits, and gone with it. */
+export function cards(project: string): Card[] {
+  const items: Raw[] = []
   const holds = (id: number) => all(`select depends from tasks where status in ('ready','inbox')`).filter(t => (JSON.parse(t.depends) as number[]).includes(id)).length
   for (const a of pendingAsks()) {
     const t = thread(a.thread); if (t.project !== project) continue
     const task = t.taskId && t.agentId ? one('select id, title, priority from tasks where id=?', t.taskId) : undefined
     const line = a.kind === 'question' ? a.input.questions?.[0]?.question ?? 'A question' : a.kind === 'plan' ? 'A plan to approve' : a.title || `Wants to use ${a.tool}${a.input?.command ? `: ${a.input.command}` : a.input?.file_path ? `: ${a.input.file_path}` : ''}`
-    items.push({ key: `ask:${a.id}`, level: 'decide', kind: a.kind, priority: task?.priority ?? 2, title: task ? task.title : t.title(), line: String(line).slice(0, 240), since: a.at, agent: t.agentId ?? null, task: task?.id ?? null, thread: a.thread, report: null, ask: a, holds: task ? holds(task.id) : 0, unread: true, link: main(a.thread) })
+    items.push({ key: `ask:${a.id}`, kind: a.kind, priority: task?.priority ?? 2, title: task ? task.title : t.title(), line: String(line).slice(0, 240), since: a.at, agent: t.agentId ?? null, task: task?.id ?? null, thread: a.thread, report: null, ask: a, holds: task ? holds(task.id) : 0, unread: true, link: main(a.thread) })
   }
   for (const t of all(`select t.*, r.summary, r.thread_id, r.error from tasks t left join runs r on r.id=(select max(id) from runs where task_id=t.id) where t.project=? and (t.status in ('review','blocked') or (t.unread=1 and t.status='done'))`, project)) {
-    const decide = t.status !== 'done' && !!one('select 1 from waits where key=? and ended_at is null', `task:${t.id}`)
-    if (!decide && t.status !== 'done') continue
-    items.push({ key: `task:${t.id}`, level: decide ? 'decide' : 'read', kind: t.status, priority: t.priority, title: t.title, line: plain(t.summary || t.error || ''), since: t.attention_at || t.updated_at, agent: t.agent_id, task: t.id, thread: t.thread_id, report: null, holds: holds(t.id), unread: !!t.unread, link: `/tasks/${t.id}` })
+    if (t.status !== 'done' && !standsStill(t)) continue
+    items.push({ key: `task:${t.id}`, kind: t.status, priority: t.priority, title: t.title, line: plain(t.summary || t.error || ''), since: t.attention_at || t.updated_at, agent: t.agent_id, task: t.id, thread: t.thread_id, report: null, holds: holds(t.id), unread: !!t.unread, link: `/tasks/${t.id}` })
   }
   // A report whose task is already in the queue is read with the task.
   const shown = new Set(items.map(i => i.task).filter(Boolean))
-  for (const r of all(`select p.id, p.title, p.kind, p.created_at, p.agent_id, p.task_id, substr(p.body,1,300) body, t.priority, t.created_by, a.surface from reports p left join tasks t on t.id=p.task_id left join agents a on a.id=p.agent_id where p.project=? and p.read_at is null`, project)) {
+  for (const r of all(`select p.id, p.title, p.kind, p.created_at, p.agent_id, t.id task_id, substr(p.body,1,300) body, t.priority, t.created_by, a.surface from reports p left join tasks t on t.id=p.task_id left join agents a on a.id=p.agent_id where p.project=? and p.read_at is null`, project)) {
     if (shown.has(r.task_id) || !(r.kind === 'incident' || !r.agent_id || r.surface === 'results' || ['you', 'a session'].includes(r.created_by) || (r.priority ?? 2) <= 1)) continue
-    items.push({ key: `report:${r.id}`, level: 'read', kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: plain(r.body), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, holds: 0, unread: true, link: `/reports/${r.id}` })
+    items.push({ key: `report:${r.id}`, kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: plain(r.body), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, holds: 0, unread: true, link: `/reports/${r.id}` })
   }
   for (const s of all(`select s.*, f.name, f.graph, f.started_by from steps s join flows f on f.id=s.flow_id where f.project=? and s.status='asking' and s.stale=0`, project)) {
     const node = JSON.parse(s.graph).nodes.find((n: any) => n.id === s.node)
-    items.push({ ...none, key: `step:${s.id}`, level: 'decide', kind: 'approval', title: `${s.name}: ${node?.name ?? 'Your approval'}`, line: node?.data.question || 'Is this good to go?', since: s.started_at, step: s.id, body: s.input.slice(0, 20_000), link: `/workflows/runs/${s.flow_id}` })
+    items.push({ ...none, key: `step:${s.id}`, kind: 'approval', title: `${s.name}: ${node?.name ?? 'Your approval'}`, line: node?.data.question || 'Is this good to go?', since: s.started_at, step: s.id, body: s.input.slice(0, 20_000), link: `/workflows/runs/${s.flow_id}` })
   }
-  for (const p of all(`select * from proposals where project=? and status='open'`, project)) items.push({ ...none, key: `setup:${p.id}`, level: 'decide', kind: 'setup', title: p.title, line: plain(p.why), since: p.created_at, agent: p.agent_id, thread: p.thread_id, body: p.why, link: `/setup/${p.id}` })
-  for (const f of all('select id, name, status, error, result, ended_at from flows where project=? and unread=1', project)) items.push({ ...none, key: `flow:${f.id}`, level: 'read', kind: 'flow', priority: f.status === 'failed' ? 1 : 2, title: `${f.name} ${f.status === 'failed' ? 'failed' : 'is done'}`, line: plain(f.error || f.result), since: f.ended_at, body: (f.error || f.result).slice(0, 20_000), link: `/workflows/runs/${f.id}` })
-  for (const m of all(`select m.*, c.kind, c.name from deliveries d join messages m on m.id=d.message_id join channels c on c.id=m.channel_id where d.reader='you' and d.read_at is null and m.project=? order by m.id desc limit 50`, project)) items.push({ ...none, key: `message:${m.id}`, level: 'read', kind: 'message', title: `${m.author} wrote ${m.kind === 'direct' ? 'to you' : `in #${m.name}`}`, line: plain(m.body), since: m.created_at, agent: m.author_id, body: m.body, link: `/comms/${m.channel_id}` })
+  for (const p of all(`select * from proposals where project=? and status='open'`, project)) items.push({ ...none, key: `setup:${p.id}`, kind: 'setup', title: p.title, line: plain(p.why), since: p.created_at, agent: p.agent_id, thread: p.thread_id, body: p.why, link: `/setup/${p.id}` })
+  for (const f of all('select id, name, status, error, result, ended_at from flows where project=? and unread=1', project)) items.push({ ...none, key: `flow:${f.id}`, kind: 'flow', priority: f.status === 'failed' ? 1 : 2, title: `${f.name} ${f.status === 'failed' ? 'failed' : 'is done'}`, line: plain(f.error || f.result), since: f.ended_at, body: (f.error || f.result).slice(0, 20_000), link: `/workflows/runs/${f.id}` })
+  for (const m of all(`select m.*, c.kind, c.name from deliveries d join messages m on m.id=d.message_id join channels c on c.id=m.channel_id where d.reader='you' and d.read_at is null and m.project=? order by m.id desc limit 50`, project)) items.push({ ...none, key: `message:${m.id}`, kind: 'message', title: `${m.author} wrote ${m.kind === 'direct' ? 'to you' : `in #${m.name}`}`, line: plain(m.body), since: m.created_at, agent: m.author_id, body: m.body, link: `/comms/${m.channel_id}` })
   // A conversation that ended with something only the person can settle. A task that waits for them says so itself.
-  const waiting = new Set(items.filter(i => i.level === 'decide').map(i => i.thread))
+  const waiting = new Set(items.filter(i => CARDS[i.kind].level === 'decide').map(i => i.thread))
   for (const t of all(`select t.*, a.name agent from threads t left join agents a on a.id=t.agent_id where t.needs<>'' and t.archived=0`)) {
     if (waiting.has(t.id) || projectOfThread(t.id, t.cwd) !== project) continue
-    items.push({ ...none, key: `needs:${t.id}:${t.needs_at}`, level: 'decide', kind: 'needs', title: t.title || 'A session', line: plain(t.needs), since: t.needs_at, agent: t.agent_id, thread: t.id, body: t.needs, link: main(t.id) })
+    items.push({ ...none, key: `needs:${t.id}:${t.needs_at}`, kind: 'needs', title: t.title || 'A session', line: plain(t.needs), since: t.needs_at, agent: t.agent_id, thread: t.id, body: t.needs, link: main(t.id) })
   }
   // A session of the captain's own that finished shows as unread in the list of sessions. Only what stands still comes here.
+  return items.map(i => { const c: Sort = CARDS[i.kind]; return { ...i, level: c.level, hint: c.ask ?? '', acts: Object.entries(c.acts).map(([id, a]) => ({ id, ...a })).filter(a => a.id !== 'always' || i.ask?.canAlways) } })
+}
+export function queue(project: string) {
+  const items = cards(project), agents = new Map(all('select id, name from agents').map(a => [a.id, a.name]))
   const asleep = new Map(all('select key, until from snoozes where until>?', now()).map(s => [s.key, s.until]))
   // Decisions first; among them urgent ones, then those that hold up other work, then the longest waiting.
-  const order = (i: Item) => [i.level === 'decide' ? 0 : 1, i.priority, -i.holds, i.level === 'decide' ? i.since : -i.since]
+  const order = (i: Card) => [i.level === 'decide' ? 0 : 1, i.priority, -i.holds, i.level === 'decide' ? i.since : -i.since]
   const awake = items.filter(i => !asleep.has(i.key)).sort((a, b) => { const x = order(a), y = order(b); for (let n = 0; n < x.length; n++) if (x[n] !== y[n]) return x[n] - y[n]; return 0 })
   return { items: awake.map(i => ({ ...i, agent_name: i.agent ? agents.get(i.agent) ?? null : null })), snoozed: items.length - awake.length, digest: digest(project) }
 }
@@ -103,19 +141,10 @@ export function snooze(key: string, minutes: number) { run('insert into snoozes(
 export function caughtUp(project: string) { setOwn(project, 'caught_up', now()); changed('attention') }
 
 export function startAttention() {
-  // An ask cannot outlive the process that was waiting for it.
-  run(`update waits set ended_at=? where ended_at is null and key like 'ask:%'`, now())
+  // Also what was left open when the service stopped: an ask cannot outlive the process that was waiting for it.
+  keepWaits()
   bus.on('changed', (what: string[]) => {
-    if (what.includes('asks')) {
-      const open = new Map(pendingAsks().map(a => [`ask:${a.id}`, a]))
-      for (const [k, a] of open) { const t = thread(a.thread); waitStart(k, a.kind, t.agentId ?? null, t.project); if (t.taskId) run('update waits set task_id=? where key=?', t.taskId, k) }
-      for (const w of all(`select key from waits where ended_at is null and key like 'ask:%'`)) if (!open.has(w.key)) waitEnd(w.key)
-    }
-    if (['attention', 'threads'].some(w => what.includes(w))) {
-      const open = new Map(all(`select id, needs_at, agent_id, cwd from threads where needs<>'' and archived=0`).map(t => [`needs:${t.id}:${t.needs_at}`, t]))
-      for (const [k, t] of open) waitStart(k, 'needs', t.agent_id, projectOfThread(t.id, t.cwd))
-      for (const w of all(`select key from waits where ended_at is null and key like 'needs:%'`)) if (!open.has(w.key)) waitEnd(w.key)
-    }
+    if (['attention', 'asks', 'tasks', 'threads', 'agents', 'projects'].some(w => what.includes(w))) keepWaits()
     if (['asks', 'tasks', 'reports', 'threads', 'runs'].some(w => what.includes(w)) && !what.includes('attention')) changed('attention')
   })
   let next = 0
