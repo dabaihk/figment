@@ -157,10 +157,14 @@ export class Thread extends EventEmitter {
   }
 
   // ---- driving
-  private async open(resume: boolean) {
-    if (this.session) return
+  private opening?: Promise<void>
+  /** Only one start at a time: whoever comes meanwhile waits for the same one. */
+  private open(resume: boolean) { return this.session ? Promise.resolve() : this.opening ??= this.begin(resume).finally(() => { this.opening = undefined }) }
+  private async begin(resume: boolean) {
     if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await this.closing
+    await driver.prepare()
+    if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await makeRoom()
     const ext = externalOf(this.id)
     if (resume && ext) throw new Problem(`This session is open in ${driver.appName(ext.app)}. Close it there, or fork it to continue here.`, 409)

@@ -39,6 +39,8 @@ npm run build
 ANTHROPIC_API_KEY=... npm start
 ```
 
+If Claude is already signed in for your user, leave the key out. With both, the login is used and the key is ignored, because a key is billed per token.
+
 It prints an address and a token for this run. It listens on this machine only.
 
 ## Install it on a server

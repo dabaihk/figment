@@ -62,12 +62,14 @@ export const config = {
 }
 mkdirSync(config.dataDir, { recursive: true, mode: 0o700 })
 
-/** Environment for Claude and shells: the service's own secrets never reach them. */
+/** Keys that are billed per token. Each would win over a login without a word. */
+const BILLED = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'OPENAI_API_KEY', 'CODEX_API_KEY']
+/** Environment for Claude and shells: the service's own secrets never reach them, and no API key does. Claude's comes back in server/login.ts. */
 export function childEnv(extra: Record<string, string> = {}): Record<string, string> {
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
-    if (/^(FIGMENT|LONEVOYAGER)_/.test(k) || k === 'CLAUDECODE' || k === 'NODE_OPTIONS') continue
+    if (/^(FIGMENT|LONEVOYAGER)_/.test(k) || k === 'CLAUDECODE' || k === 'NODE_OPTIONS' || BILLED.includes(k)) continue
     if (k.startsWith('CLAUDE_') && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'].includes(k)) continue
     out[k] = v
   }

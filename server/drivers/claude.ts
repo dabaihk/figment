@@ -1,6 +1,7 @@
 // The driver for Claude Code, through the Claude Agent SDK. Nothing else in the server imports the SDK.
 import { createSdkMcpServer, forkSession, query, renameSession, tool, type Options, type PermissionResult, type Query, type SDKUserMessage } from '@anthropic-ai/claude-agent-sdk'
 import { childEnv, config } from '../config.ts'
+import { claudeKey } from '../login.ts'
 import { launch } from '../processes.ts'
 import { externals, fileOf, listFiles, parseLines, readBack, readFrom, subagent, toItems } from '../transcripts.ts'
 import type { Answer, Driver, Event, Item, Message, Mode, Note, Op, Session, Setup } from './driver.ts'
@@ -11,6 +12,8 @@ const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...
 const INSIDE = /agent|workflow|mcp|teammate/
 const HOOKS = ['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Notification', 'PreCompact']
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}/
+/** What the next session signs in with. */
+let key: Awaited<ReturnType<typeof claudeKey>> = { env: {}, login: false }
 const APP = { CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1' }
 
 class Inbox implements AsyncIterable<SDKUserMessage> {
@@ -33,6 +36,8 @@ class ClaudeSession implements Session {
   private q: Query
   private inbox = new Inbox()
   private closed = false; private stderr = ''; private costSeen = 0
+  /** The login pays for it, and not a key. */
+  private login = key.login; private refused = ''
   /** Notes that were added and not yet answered. */
   private notes = 0
   /** The parts of the message that is being written, by their place in it, and those that have come whole or were cut off. */
@@ -44,7 +49,7 @@ class ClaudeSession implements Session {
     const options: Options = {
       cwd: s.cwd, ...(s.resume ? { resume: s.id } : { sessionId: s.id }),
       pathToClaudeCodeExecutable: config.claudePath || undefined,
-      env: childEnv({ ...APP, CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', /* the captain may take hours to help */ CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: '100000000' }),
+      env: childEnv({ ...key.env, ...APP, CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', /* the captain may take hours to help */ CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: '100000000' }),
       model: s.model || undefined, effort: (s.effort || undefined) as any, permissionMode: s.mode as any,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: s.append } as any,
       // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
@@ -106,9 +111,12 @@ class ClaudeSession implements Session {
       await new Promise(r => setTimeout(r, 100)); const why = this.stderr.trim().split('\n').slice(-3).join('\n') // its last words may arrive after it
       failure = String(e?.message ?? e) + (why ? `\n${why}` : '')
     }
-    if (!this.closed) this.on({ type: 'end', failure })
+    if (!this.closed) this.on({ type: 'end', failure: this.refused || failure })
   }
   private take(m: any) {
+    if (this.refused) return
+    // Settings of Claude Code or of the folder can bring a key of their own, which wins over the login.
+    if (m.type === 'system' && m.subtype === 'init' && this.login && m.apiKeySource === 'ANTHROPIC_API_KEY') { this.refused = 'Stopped: this session would have used an API key, billed per token, although Claude is signed in here. Look for ANTHROPIC_API_KEY in the settings of Claude Code and of this folder.'; this.q.close(); return }
     this.on({ type: 'alive' })
     if (m.type === 'stream_event') { if (!m.parent_tool_use_id) this.stream(m.event); return }
     if (m.type === 'assistant') {
@@ -182,6 +190,7 @@ export const claude: Driver = {
   name: 'claude',
   can: { steer: true, note: true, fork: true, rewind: true, stopJob: true, usage: true, plugins: true, hooks: true, commands: true, external: true, cost: true },
   brings: ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'],
+  async prepare() { key = await claudeKey() },
   open: (s, on) => new ClaudeSession(s, on),
   /** Claude Code writes the conversation down a moment after it is said. In the first moment of a session there is nothing to copy yet, so wait for it. */
   async fork(id, o) {
@@ -194,7 +203,7 @@ export const claude: Driver = {
   rename: (id, title, cwd) => renameSession(id, title, { dir: cwd }),
   async once(o) {
     const q = query({ prompt: o.prompt, options: {
-      cwd: config.dataDir, pathToClaudeCodeExecutable: config.claudePath || undefined, env: childEnv(APP), abortController: o.stop,
+      cwd: config.dataDir, pathToClaudeCodeExecutable: config.claudePath || undefined, env: childEnv({ ...(await claudeKey()).env, ...APP }), abortController: o.stop,
       model: 'haiku', effort: 'low', title: o.title, systemPrompt: o.system, tools: [], settingSources: [], strictMcpConfig: true, persistSession: false, maxTurns: 1, thinking: { type: 'disabled' },
     } })
     let text: string | undefined

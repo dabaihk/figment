@@ -5,7 +5,8 @@ import { extname, join, normalize } from 'node:path'
 import { cpus, loadavg, totalmem, hostname, userInfo } from 'node:os'
 import { createHash, randomBytes } from 'node:crypto'
 import { WebSocketServer, type WebSocket } from 'ws'
-import { childEnv, config } from './config.ts'
+import { config } from './config.ts'
+import { login } from './login.ts'
 import { all, one, run, setSetting, setting } from './db.ts'
 import { bus, changed } from './bus.ts'
 import * as auth from './auth.ts'
@@ -40,22 +41,13 @@ import { driver } from './drivers/index.ts'
 import { Items, type Op } from './drivers/driver.ts'
 
 const { Problem } = T
-const claude = config.claudePath
 // With no way in configured, this is somebody trying it out: open it on this machine with a token for this run.
 const trial = !config.hostname && !config.localSha ? randomBytes(18).toString('base64url') : ''
 if (trial) config.localSha = createHash('sha256').update(trial).digest('hex')
 
 // ---------------------------------------------------------------- account
-let account: { at: number; value: any } = { at: 0, value: null }
-function readAccount(force = false): Promise<any> {
-  if (!force && Date.now() - account.at < 60_000) return Promise.resolve(account.value)
-  return new Promise(done => execFile(claude, ['auth', 'status'], { env: childEnv(), timeout: 20_000 }, (_e, out) => {
-    let v: any = {}
-    try { v = JSON.parse(out) } catch { /* older CLI */ }
-    account = { at: Date.now(), value: { signedIn: !!v.loggedIn, method: v.authMethod ?? 'none', email: v.email ?? null, plan: v.subscriptionType ?? null, ends: v.loginExpiresAt ?? null } }
-    done(account.value)
-  }))
-}
+/** The page asks often, and what it hears may be a minute old. */
+const readAccount = login
 
 // ---------------------------------------------------------------- routes
 type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who; /** The one the page is on. */ readonly project: string }
@@ -73,7 +65,7 @@ on('GET', '/api/state', async c => ({
   folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
 on('POST', '/api/account/check', () => readAccount(true).then(v => { changed('account'); return v }))
-on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${claude} auth login --console`))
+on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${config.claudePath} auth login --console`))
 on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
 on('PUT', '/api/captain', c => faces.saveCaptain(c.body))

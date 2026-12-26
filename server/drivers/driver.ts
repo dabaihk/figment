@@ -120,6 +120,8 @@ export interface Driver {
   can: { steer: boolean; note: boolean; fork: boolean; rewind: boolean; stopJob: boolean; usage: boolean; plugins: boolean; hooks: boolean; commands: boolean; external: boolean; cost: boolean }
   /** Files in a folder that can make the program run things, so the person has to agree to them. */
   brings: string[]
+  /** Finds out what has to be known before a session can start. Comes right before `open`, and fails when none may start. */
+  prepare(): Promise<void>
   open(s: Setup, on: (e: Event) => void): Session
   /** Copies a session, up to a message if one is given, and returns the id of the copy. `busy`: what was said last may not be written down yet. */
   fork(id: string, o: { cwd: string; upTo?: string; title: string; busy: () => boolean }): Promise<string>
