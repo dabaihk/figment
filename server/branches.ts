@@ -3,9 +3,8 @@
 import { z } from 'zod'
 import { insert, one, run, update } from './db.ts'
 import { changed } from './bus.ts'
-import { externalOf, Problem, thread, type From, type Thread, type TurnResult } from './threads.ts'
+import { externalOf, Problem, thread, trustOf, type From, type Thread, type TurnResult } from './threads.ts'
 import { toolsForAll } from './team.ts'
-import { driver } from './drivers/index.ts'
 import { tool } from './tool.ts'
 
 const ASIDE = `<system-reminder>This is a side chat. It split off from the main conversation, which goes on without it. Deal with the one request below, using what you know from the conversation, and stop there. Do not go on with the main work. The steps you take stay here: at most your final answer is brought back, so let it stand on its own.</system-reminder>`
@@ -13,11 +12,11 @@ const row = (id: string) => one('select * from threads where id=?', id)
 
 async function split(parent: Thread, kind: 'fork' | 'side', title: string, upTo?: string): Promise<string> {
   parent.load()
-  const cut = upTo ? driver.messageOf(upTo) : undefined
+  const cut = upTo ? parent.driver.messageOf(upTo) : undefined
   if (upTo && !cut) throw new Problem('A branch can start only at a message.')
-  const sessionId = await driver.fork(parent.id, { cwd: parent.cwd, upTo: cut, title, busy: () => parent.state !== 'ready' && parent.state !== 'rest' }), at = Date.now()
+  const { id: sessionId, native } = await parent.driver.fork(parent.id, { native: parent.native, trusted: trustOf(parent.cwd, parent.backend).trusted, mode: parent.mode, cwd: parent.cwd, upTo: cut, title, busy: () => parent.state !== 'ready' && parent.state !== 'rest' }), at = Date.now()
   insert('threads', {
-    id: sessionId, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
+    id: sessionId, backend: parent.backend, native_id: native, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
     parent_id: parent.id, branch: kind, parent_at: upTo ?? parent.items.list.filter(i => !i.live && !i.parent).at(-1)?.id ?? null,
   })
   // The same setup as the main conversation, so what is already cached of it is used again.

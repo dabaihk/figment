@@ -3,11 +3,10 @@ import { createSdkMcpServer, forkSession, query, renameSession, tool, type Optio
 import { childEnv, config } from '../config.ts'
 import { claudeKey } from '../login.ts'
 import { launch } from '../processes.ts'
+import { claudeRules } from '../private.ts'
 import { externals, fileOf, listFiles, parseLines, readBack, readFrom, subagent, toItems } from '../transcripts.ts'
 import type { Answer, Driver, Event, Item, Message, Mode, Note, Op, Session, Setup } from './driver.ts'
 
-/** Closed to Claude's file tools. This guards against mistakes: a session that may run commands is root and can go round it. */
-const FORBIDDEN = ['Read(~/.claude/remote/**)', 'Edit(~/.claude/remote/**)', ...['//etc/figment*/**', '//etc/lonevoyager/**', '//var/lib/figment/**', '//var/lib/figment2/**', '//var/lib/lonevoyager/**'].flatMap(p => [`Read(${p})`, `Edit(${p})`]), ...['//opt/figment*/**', '//opt/lonevoyager/**'].map(p => `Edit(${p})`), 'Read(~/.claude/.credentials.json)', 'Edit(~/.claude/.credentials.json)', `Read(/${config.dataDir}/**)`, `Edit(/${config.dataDir}/**)`, `Edit(/${config.appDir}/**)`, `Edit(/${config.plugins}/**)`]
 /** Background work that is a part of Claude itself and ends with it. The rest are programs of their own. */
 const INSIDE = /agent|workflow|mcp|teammate/
 const HOOKS = ['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Notification', 'PreCompact']
@@ -56,7 +55,7 @@ class ClaudeSession implements Session {
       settingSources: s.trusted ? ['user', 'project', 'local'] : ['user'], includePartialMessages: true, enableFileCheckpointing: true, agentProgressSummaries: true,
       thinking: { type: 'adaptive', display: 'summarized' }, maxBudgetUsd: s.budget || undefined,
       plugins: s.plugins.map(p => ({ type: 'local' as const, path: p.path })),
-      allowedTools: ['mcp__crew', ...s.plugins.flatMap(p => [`Read(/${p.path}/**)`, ...p.skills.map(s => `Skill(${s})`)]), ...s.allow], disallowedTools: FORBIDDEN,
+      allowedTools: ['mcp__crew', ...s.plugins.flatMap(p => [`Read(/${p.path}/**)`, ...p.skills.map(s => `Skill(${s})`)]), ...s.allow], disallowedTools: claudeRules(),
       mcpServers: { crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: s.tools.map(t => tool(t.name, t.description, t.shape, t.handler)), alwaysLoad: true } as any) },
       canUseTool: (tool, input, o) => this.ask(tool, input, o),
       hooks: Object.fromEntries(HOOKS.map(n => [n, hook(n)])),
@@ -188,14 +187,14 @@ class ClaudeSession implements Session {
 
 export const claude: Driver = {
   name: 'claude',
-  can: { steer: true, note: true, fork: true, rewind: true, stopJob: true, usage: true, plugins: true, hooks: true, commands: true, external: true, cost: true },
-  brings: ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'],
+  can: { allow: true, steer: true, note: true, fork: true, rewind: true, stopJob: true, usage: true, plugins: true, hooks: true, commands: true, external: true, cost: true },
+  brings: ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'], climbs: false,
   async prepare() { key = await claudeKey() },
   open: (s, on) => new ClaudeSession(s, on),
   /** Claude Code writes the conversation down a moment after it is said. In the first moment of a session there is nothing to copy yet, so wait for it. */
   async fork(id, o) {
     for (const end = Date.now() + 5000; ; await new Promise(r => setTimeout(r, 100))) {
-      try { return (await forkSession(id, { dir: o.cwd, upToMessageId: o.upTo, title: o.title })).sessionId }
+      try { return { id: (await forkSession(id, { dir: o.cwd, upToMessageId: o.upTo, title: o.title })).sessionId, native: '' } }
       catch (e: any) { if (!o.busy() || Date.now() > end || !/no messages to fork|not found/.test(e.message)) throw e }
     }
   },

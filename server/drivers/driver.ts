@@ -39,7 +39,7 @@ export class Items {
 // ---------------------------------------------------------------- a session that runs
 export type Mode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
 export type Setup = {
-  id: string; /** Go on with the session of this id, instead of starting it. */ resume: boolean
+  id: string; /** The program's own id for it, where that is another one. */ native: string; /** Go on with the session of this id, instead of starting it. */ resume: boolean
   cwd: string; /** Whether settings the folder brings may be loaded: they can run things. */ trusted: boolean
   model: string; effort: string; mode: Mode; /** Dollars it may spend. */ budget?: number
   /** Added to the program's own instructions. */
@@ -53,18 +53,23 @@ export type Note = { id: string; from: string; title: string; text: string }
 /** A job in the background. `own`: a program of its own, which can outlive the session. */
 export type Job = { id: string; label: string; kind: string; own: boolean }
 
+/** Why a turn failed, where it makes a difference to what can be done about it. */
+export type Reason = 'limit' | 'signin' | 'context' | 'overloaded' | 'sandbox'
+
 export type Event =
   /** Something was heard, whatever it was. Comes before the event it led to. */
   | { type: 'alive' }
   /** `max` is the size of the context. */
   | { type: 'ready'; max: number }
+  /** The program calls the session by an id of its own, which `open` and `fork` want to hear from now on. */
+  | { type: 'native'; id: string }
   /** `fresh`: a new answer begins, so nothing is being tried again any more. */
   | { type: 'working'; fresh: boolean }
   | { type: 'items'; ops: Op[] }
   /** News of a tool call that is under way. */
   | { type: 'progress'; id: string; elapsed?: number; meta?: Record<string, any> }
   /** A turn ended. `cost` is what it added, in dollars. */
-  | { type: 'result'; id: string; ok: boolean; text: string; error: string; cost: number; ms: number; turns: number; tokensIn: number; tokensOut: number }
+  | { type: 'result'; id: string; ok: boolean; text: string; error: string; cost: number; ms: number; turns: number; tokensIn: number; tokensOut: number; reason?: Reason }
   | { type: 'status'; mode?: Mode; compacting: boolean }
   | { type: 'retry'; attempt: number; of: number }
   | { type: 'jobs'; jobs: Job[] }
@@ -117,14 +122,16 @@ export type External = { pid: number; id: string; status: string; name: string; 
 export interface Driver {
   name: string
   /** What it supports. Where one is false, the method that belongs to it must not be called, or its events never come. */
-  can: { steer: boolean; note: boolean; fork: boolean; rewind: boolean; stopJob: boolean; usage: boolean; plugins: boolean; hooks: boolean; commands: boolean; external: boolean; cost: boolean }
+  can: { /** Rules for what may go without asking. */ allow: boolean; steer: boolean; note: boolean; fork: boolean; rewind: boolean; stopJob: boolean; usage: boolean; plugins: boolean; hooks: boolean; commands: boolean; external: boolean; cost: boolean }
   /** Files in a folder that can make the program run things, so the person has to agree to them. */
   brings: string[]
+  /** It also takes them from the folders above, up to the top of the repository. */
+  climbs: boolean
   /** Finds out what has to be known before a session can start. Comes right before `open`, and fails when none may start. */
   prepare(): Promise<void>
   open(s: Setup, on: (e: Event) => void): Session
   /** Copies a session, up to a message if one is given, and returns the id of the copy. `busy`: what was said last may not be written down yet. */
-  fork(id: string, o: { cwd: string; upTo?: string; title: string; busy: () => boolean }): Promise<string>
+  fork(id: string, o: { cwd: string; upTo?: string; title: string; busy: () => boolean; native: string; trusted: boolean; mode: Mode }): Promise<{ id: string; native: string }>
   /** The message an item belongs to, as `fork` takes it. */
   messageOf(item: string): string | undefined
   rename(id: string, title: string, cwd: string): Promise<void>

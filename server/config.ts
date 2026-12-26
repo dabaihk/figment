@@ -59,6 +59,13 @@ export const config = {
   idleMinutes: num(env.FIGMENT_IDLE_MINUTES, 15),
   timezone: env.FIGMENT_TZ || Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
   claudePath: env.FIGMENT_CLAUDE || bundled(),
+  codexPath: env.FIGMENT_CODEX || 'codex',
+  /** Figment's own Codex home, never the person's ~/.codex: Codex writes to it, and two homes with one login sign each other out. */
+  codexHome: resolve(env.FIGMENT_CODEX_HOME || join(dirname(dataDir), `${basename(dataDir)}-codex`)),
+  /** For tests only: where a stand-in for OpenAI listens. */
+  codexTestApi: env.FIGMENT_CODEX_TEST_API ?? '',
+  /** For tests only: put before the private folders of the system, so that a test tries its own instead of the real ones. */
+  testRoot: env.FIGMENT_TEST_ROOT ?? '',
 }
 mkdirSync(config.dataDir, { recursive: true, mode: 0o700 })
 

@@ -4,15 +4,15 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, statSync, watch, type FSWatcher } from 'node:fs'
 import { cpus, freemem, totalmem } from 'node:os'
 import { EventEmitter } from 'node:events'
-import { join, sep } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { config } from './config.ts'
 import { all, insert, one, run, setSetting, setting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
 import { projectOf } from './projects.ts'
 import { questionIn } from './question.ts'
 import { endAll, hasJobs, stillRunning } from './processes.ts'
-import { driver } from './drivers/index.ts'
-import { Items, type Answer, type Event, type External, type Job, type Mode, type Op, type Question, type Session } from './drivers/driver.ts'
+import { driverOf, drivers, type Backend } from './drivers/index.ts'
+import { Items, type Answer, type Event, type External, type Job, type Mode, type Op, type Question, type Reason, type Session, type SessionFile, type Setup } from './drivers/driver.ts'
 import type { Tool } from './tool.ts'
 
 export type Ask = {
@@ -21,7 +21,7 @@ export type Ask = {
 }
 type PendingAsk = Ask & { resolve: (a: Answer) => void }
 export type TurnResult = {
-  ok: boolean; text: string; error: string; cost: number; turns: number; tokensIn: number; tokensOut: number; background: number; interrupted: boolean
+  ok: boolean; text: string; error: string; cost: number; turns: number; tokensIn: number; tokensOut: number; background: number; interrupted: boolean; reason?: Reason
 }
 export class Problem extends Error { status: number; constructor(message: string, status = 400) { super(message); this.status = status } }
 
@@ -31,6 +31,8 @@ export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 export type StartOptions = {
   cwd: string; prompt: string; images?: string[]; title?: string; model?: string; effort?: string; mode?: Mode
+  /** The program behind it, for its whole life. */
+  backend?: Backend
   agentId?: string; taskId?: number; append?: string; budget?: number; allow?: string[]; id?: string; human?: boolean; project?: string
 }
 /** Who a message comes from. Only what the person typed is marked as theirs; `chain` counts the automatic steps that led here. */
@@ -41,13 +43,22 @@ export const extensions: { tools?: (t: Thread) => Tool[]; spent?: (usd: number) 
 // ---------------------------------------------------------------- trust
 const under = (p: string, r: string) => p === r || p.startsWith(r + sep)
 /** Does the folder bring settings that can run things, and has the person agreed to them? Work done there before with Claude Code counts. */
-export function trustOf(cwd: string) {
-  const brings = driver.brings.filter(f => existsSync(join(cwd, f)))
+export function trustOf(cwd: string, backend: Backend = 'claude') {
+  const driver = drivers[backend], from = [cwd]
+  if (driver.climbs) for (let d = cwd; !existsSync(join(d, '.git')) && dirname(d) !== d;) from.push(d = dirname(d))
+  const brings = from.flatMap(d => driver.brings.map(f => join(d, f)).filter(f => existsSync(f)).map(f => d === cwd ? f.slice(cwd.length + 1) : f))
   const mine = new Set(all('select id from threads where mine=1').map(r => r.id))
-  const trusted = !brings.length || setting<string[]>('trusted', []).some(r => under(cwd, r)) || under(cwd, config.worktrees) || driver.sessions().some(f => f.cwd === cwd && !mine.has(f.id))
+  const trusted = !brings.length || setting<string[]>('trusted', []).some(r => under(cwd, r)) || (backend === 'claude' && (under(cwd, config.worktrees) || driver.sessions().some(f => f.cwd === cwd && !mine.has(f.id))))
   return { trusted, brings }
 }
 export const trust = (cwd: string) => setSetting('trusted', [...new Set([...setting<string[]>('trusted', []), cwd])])
+
+/** The program behind a session. One that was never opened here belongs to Claude Code. */
+export const driverFor = (id: string) => driverOf(one('select backend from threads where id=?', id)?.backend)
+export const sessions = (): SessionFile[] => Object.values(drivers).flatMap(d => d.sessions())
+const externals = () => new Map(Object.values(drivers).flatMap(d => [...d.externals()]))
+/** Only programs outside of Figment that Claude Code knows of can have a session open. */
+const appName = (app: string) => drivers.claude.appName(app)
 
 /** It was dealt with: answered, put away, or taken up in another program. */
 export function needless(id: string) { if (Number(run(`update threads set needs='' where id=? and needs<>''`, id).changes)) changed('attention') }
@@ -58,6 +69,10 @@ let leaving = false
 export const liveThreads = () => [...threads.values()].filter(t => t.session)
 export const pendingAsks = (): Ask[] => [...threads.values()].flatMap(t => t.publicAsks())
 
+/** What a driver says no to is meant for the person. */
+const refused = (e: Error): never => { throw e instanceof Problem ? e : new Problem(e.message, 409) }
+/** Models and limits belong to a program. Claude's have the plain name. */
+const own = (key: string, backend: Backend) => backend === 'claude' ? key : `${key}:${backend}`
 export class Thread extends EventEmitter {
   state: 'rest' | 'starting' | 'running' | 'waiting' | 'ready' = 'rest'
   items = new Items()
@@ -80,6 +95,8 @@ export class Thread extends EventEmitter {
   agentId?: string; taskId?: number; append?: string; budget?: number; allow: string[] = []
   /** The project it was started in. A session from elsewhere goes by its folder. */
   home = ''
+  backend: Backend = 'claude'; /** The program's own id for it, where that is another one. */ native = ''
+  get driver() { return drivers[this.backend] }
   get project() { return this.home || projectOf(this.cwd) }
   private at = 0; private touched = Date.now()
   private watcher?: FSWatcher; private poll?: NodeJS.Timeout
@@ -89,31 +106,31 @@ export class Thread extends EventEmitter {
   constructor(id: string) {
     super(); this.id = id
     const r = one('select * from threads where id=?', id)
-    if (r) Object.assign(this, { cwd: r.cwd, model: r.model, effort: r.effort, mode: r.mode, agentId: r.agent_id ?? undefined, taskId: r.task_id ?? undefined, home: r.project })
+    if (r) Object.assign(this, { cwd: r.cwd, model: r.model, effort: r.effort, mode: r.mode, agentId: r.agent_id ?? undefined, taskId: r.task_id ?? undefined, home: r.project, backend: r.backend, native: r.native_id })
   }
 
   // ---- reading
   load() {
     if (this.loaded) return
     this.loaded = true
-    const file = driver.fileOf(this.id)
+    const file = this.driver.fileOf(this.id)
     if (!file) return
-    const r = driver.back(file)
+    const r = this.driver.back(file)
     for (const i of r.items) this.items.put(i)
     this.start = r.start; this.at = r.end
-    this.cwd ||= driver.sessions().find(f => f.id === this.id)?.cwd ?? config.defaultCwd
+    this.cwd ||= this.driver.sessions().find(f => f.id === this.id)?.cwd ?? config.defaultCwd
     const last = [...this.items.list].reverse().find(i => i.meta?.context)
     if (last) this.context.used = last.meta!.context
   }
   /** While nothing here drives the thread, its file may still grow: another program has it open. */
   follow() {
     if (this.watcher || this.session) return
-    const file = driver.fileOf(this.id)
+    const file = this.driver.fileOf(this.id)
     if (!file) return
     const read = () => {
       if (this.session) return
       try {
-        const r = driver.forward(file, this.at)
+        const r = this.driver.forward(file, this.at)
         this.at = r.end
         this.ops(r.items.map(i => ['put', i]))
       } catch { /* file moved */ }
@@ -163,20 +180,21 @@ export class Thread extends EventEmitter {
   private async begin(resume: boolean) {
     if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await this.closing
-    await driver.prepare()
+    await this.driver.prepare().catch(refused)
     if (leaving) throw new Problem('Figment is restarting. Try again in a moment.', 503)
     await makeRoom()
     const ext = externalOf(this.id)
-    if (resume && ext) throw new Problem(`This session is open in ${driver.appName(ext.app)}. Close it there, or fork it to continue here.`, 409)
+    if (resume && ext) throw new Problem(`This session is open in ${appName(ext.app)}. Close it there, or fork it to continue here.`, 409)
     this.load(); this.unfollow()
     if (!existsSync(this.cwd)) throw new Problem(`The folder ${this.cwd} no longer exists.`)
     this.set('starting')
     this.outlived = resume ? stillRunning(this.id) : []
-    const session: Session = (this.session = driver.open({
-      id: this.id, resume, cwd: this.cwd, trusted: trustOf(this.cwd).trusted, model: this.model, effort: this.effort, mode: this.mode, budget: this.budget,
-      append: this.append ?? extensions.append?.(this), tools: extensions.tools?.(this) ?? [], plugins: extensions.plugins?.(this) ?? [], allow: this.allow,
+    const session: Session = (this.session = this.launch({
+      id: this.id, native: this.native, resume, cwd: this.cwd, trusted: trustOf(this.cwd, this.backend).trusted, model: this.model, effort: this.effort, mode: this.mode, budget: this.budget,
+      append: this.append ?? extensions.append?.(this), tools: extensions.tools?.(this) ?? [], plugins: this.driver.can.plugins ? extensions.plugins?.(this) ?? [] : [], allow: this.allow,
     }, e => this.hear(e, session)))
   }
+  private launch(s: Setup, on: (e: Event) => void) { try { return this.driver.open(s, on) } catch (e: any) { this.set('rest'); return refused(e) } }
   private hook(name: string, input: any) {
     const type = `hook.${name}`
     if (!extensions.listening(type)) return
@@ -200,7 +218,7 @@ export class Thread extends EventEmitter {
   }
   private settle() {
     if (this.session) return
-    try { const f = driver.fileOf(this.id); if (f) this.at = statSync(f).size } catch { /* never written */ }
+    try { const f = this.driver.fileOf(this.id); if (f) this.at = statSync(f).size } catch { /* never written */ }
     if (this.viewers) this.follow()
   }
 
@@ -208,7 +226,8 @@ export class Thread extends EventEmitter {
     // These count whenever they come, also on its way out.
     if (e.type === 'hook') return this.hook(e.name, e.input)
     if (e.type === 'ask') return this.ask(e.question, e.answer)
-    if (e.type === 'models') return setSetting('models', e.models)
+    if (e.type === 'models') return setSetting(own('models', this.backend), e.models)
+    if (e.type === 'native') { this.native = e.id; return this.save({ native_id: e.id }) }
     if (e.type === 'commands') { setSetting(`commands:${this.cwd}`, e.commands); this.emit('state'); return }
     if (this.session !== from) return // closed on purpose
     switch (e.type) {
@@ -226,7 +245,7 @@ export class Thread extends EventEmitter {
       case 'status': if (e.mode && e.mode !== this.mode) { this.mode = e.mode; this.save({ mode: this.mode }); this.emit('state') } this.retry = e.compacting ? 'Summarising earlier messages' : ''; this.emit('state'); return
       case 'retry': this.retry = `Waiting to retry (${e.attempt} of ${e.of})`; this.emit('state'); return
       case 'jobs': this.background = e.jobs; hasJobs(this.id, this.jobs()); this.emit('state'); return
-      case 'limit': { const l = setting<any>('limits', {}); l[e.name] = { ...e.info, at: Date.now() }; setSetting('limits', l); changed('account'); return }
+      case 'limit': { const key = own('limits', this.backend), l = setting<any>(key, {}); l[e.name] = { ...e.info, at: Date.now() }; setSetting(key, l); changed('account'); return }
       case 'end': if (!leaving) this.release(e.failure)
     }
   }
@@ -238,7 +257,7 @@ export class Thread extends EventEmitter {
     this.ops([['put', { id: `${e.id}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: e.ms, turns } }]])
     run('update threads set cost=cost+?, active_at=?, unread=? where id=?', cost, Date.now(), this.viewers ? 0 : 1, this.id)
     if (leaving) return // cut off by the restart: the next start takes it up again
-    const result: TurnResult = { ok: e.ok, text, error, cost, turns, tokensIn, tokensOut, background: this.background.length, interrupted: this.interrupted }
+    const result: TurnResult = { ok: e.ok, text, error, cost, turns, tokensIn, tokensOut, background: this.background.length, interrupted: this.interrupted, reason: e.reason }
     // It stands still until the person answers, also when nothing but its last words say so.
     const need = failed ? '' : this.need || (this.human ? questionIn(text) : '')
     this.need = ''
@@ -283,10 +302,10 @@ export class Thread extends EventEmitter {
     ask.resolve({ yes: true, input: ask.input, always: a.decision === 'always', mode })
   }
 
-  title() { return one('select title from threads where id=?', this.id)?.title || driver.sessions().find(f => f.id === this.id)?.title || 'A session' }
+  title() { return one('select title from threads where id=?', this.id)?.title || this.driver.sessions().find(f => f.id === this.id)?.title || 'A session' }
   private save(patch: Record<string, any>) {
     const now = Date.now()
-    if (!one('select id from threads where id=?', this.id)) insert('threads', { id: this.id, cwd: this.cwd, model: this.model, effort: this.effort, mode: this.mode, agent_id: this.agentId, task_id: this.taskId, project: this.home, mine: 1, created_at: now, active_at: now, ...patch })
+    if (!one('select id from threads where id=?', this.id)) insert('threads', { id: this.id, cwd: this.cwd, model: this.model, effort: this.effort, mode: this.mode, agent_id: this.agentId, task_id: this.taskId, project: this.home, backend: this.backend, native_id: this.native, mine: 1, created_at: now, active_at: now, ...patch })
     else update('threads', 'id', this.id, { mine: 1, active_at: now, ...patch })
     changed('threads')
   }
@@ -301,7 +320,7 @@ export class Thread extends EventEmitter {
       this.emit('state'); return
     }
     if (busy && how === 'stop') await this.stop()
-    if (!this.session) await this.open(!!driver.fileOf(this.id))
+    if (!this.session) await this.open(!!this.driver.fileOf(this.id))
     this.push(text, images, busy && how === 'steer', from)
   }
   private push(text: string, images: string[], steer: boolean, from: From) {
@@ -320,7 +339,7 @@ export class Thread extends EventEmitter {
   }
   /** Adds what came of a branch, without starting a turn. */
   async note(from: string, title: string, text: string) {
-    if (!this.session) await this.open(!!driver.fileOf(this.id))
+    if (!this.session) await this.open(!!this.driver.fileOf(this.id))
     this.ops(this.session!.note({ id: randomUUID(), from, title, text }).map(i => ['put', i]))
     this.save({}); if (this.state === 'starting') this.set('ready')
   }
@@ -393,28 +412,28 @@ async function makeRoom() {
 export function thread(id: string): Thread {
   let t = threads.get(id)
   if (!t) {
-    if (!driver.fileOf(id) && !one('select id from threads where id=?', id)) throw new Problem('That session does not exist.', 404)
+    if (!driverFor(id).fileOf(id) && !one('select id from threads where id=?', id)) throw new Problem('That session does not exist.', 404)
     threads.set(id, (t = new Thread(id)))
   }
   return t
 }
 export async function startThread(o: StartOptions): Promise<Thread> {
   const t = new Thread(o.id ?? randomUUID())
-  Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '' })
+  Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '', backend: o.backend ?? 'claude' })
   threads.set(t.id, t)
-  insert('threads', { id: t.id, title: o.title || o.prompt.trim().split('\n')[0].slice(0, 90), cwd: o.cwd, model: t.model, effort: t.effort, mode: t.mode, agent_id: o.agentId, task_id: o.taskId, project: t.home, mine: 1, created_at: Date.now(), active_at: Date.now() })
+  insert('threads', { id: t.id, title: o.title || o.prompt.trim().split('\n')[0].slice(0, 90), cwd: o.cwd, model: t.model, effort: t.effort, mode: t.mode, agent_id: o.agentId, task_id: o.taskId, project: t.home, backend: t.backend, mine: 1, created_at: Date.now(), active_at: Date.now() })
   try { await t.send(o.prompt, o.images, 'queue', { human: o.human }) } catch (e) { threads.delete(t.id); run('delete from threads where id=?', t.id); throw e }
   return t
 }
 /** Moves an idle session from the program that has it open to here: that program's process ends, the session stays. */
 export async function takeOver(id: string) {
-  const e = driver.externals().get(id) // read again: the list may be seconds old
+  const e = externals().get(id) // read again: the list may be seconds old
   if (!e) { external.delete(id); threads.get(id)?.emit('state'); return }
-  if (e.status !== 'idle') throw new Problem(`It is working in ${driver.appName(e.app)} right now. Wait until that turn ends, or fork it.`, 409)
+  if (e.status !== 'idle') throw new Problem(`It is working in ${appName(e.app)} right now. Wait until that turn ends, or fork it.`, 409)
   process.kill(e.pid, 'SIGTERM')
-  for (let n = 0; driver.externals().has(id); n++) { if (n > 60) throw new Problem(`${driver.appName(e.app)} did not let go of the session. Close it there, or fork it.`, 409); await new Promise(r => setTimeout(r, 100)) }
+  for (let n = 0; externals().has(id); n++) { if (n > 60) throw new Problem(`${appName(e.app)} did not let go of the session. Close it there, or fork it.`, 409); await new Promise(r => setTimeout(r, 100)) }
   external.delete(id); threads.get(id)?.emit('state'); changed('threads')
-  emit('thread.moved', `${thread(id).title()} was moved here from ${driver.appName(e.app)}`, { thread: id, project: thread(id).project }, id)
+  emit('thread.moved', `${thread(id).title()} was moved here from ${appName(e.app)}`, { thread: id, project: thread(id).project }, id)
 }
 export async function rename(id: string, title: string) {
   title = title.trim().slice(0, 160)
@@ -422,7 +441,7 @@ export async function rename(id: string, title: string) {
   const t = thread(id); t.load(); row(t)
   update('threads', 'id', id, { title })
   // A session another program holds is renamed here only: its file is that program's to write.
-  if (!externalOf(id) && driver.fileOf(id)) await driver.rename(id, title, t.cwd).catch(() => {})
+  if (!externalOf(id) && driverFor(id).fileOf(id)) await t.driver.rename(id, title, t.cwd).catch(() => {})
   changed('threads')
 }
 function row(t: Thread) {
@@ -432,17 +451,17 @@ export function mark(id: string, p: { pinned?: boolean; archived?: boolean; unre
   const t = thread(id); if (!t.cwd) t.load(); row(t); update('threads', 'id', id, p); if (p.archived) needless(id); changed('threads')
 }
 /** For a session that may never have been opened here. */
-export const projectOfThread = (id: string, cwd?: string) => one('select project from threads where id=?', id)?.project || projectOf(cwd ?? driver.sessions().find(f => f.id === id)?.cwd ?? '')
+export const projectOfThread = (id: string, cwd?: string) => one('select project from threads where id=?', id)?.project || projectOf(cwd ?? sessions().find(f => f.id === id)?.cwd ?? '')
 export function listThreads(project?: string) {
   const rows = new Map(all('select * from threads').map(r => [r.id, r]))
   const mineOnly = (cwd: string) => !config.onlyRoots || [...config.roots, config.worktrees, config.projects].some(r => under(cwd, r))
-  const out = driver.sessions().filter(f => rows.has(f.id) || mineOnly(f.cwd ?? '')).map(f => {
+  const out = sessions().filter(f => rows.has(f.id) || mineOnly(f.cwd ?? '')).map(f => {
     const r = rows.get(f.id); rows.delete(f.id)
     const t = threads.get(f.id), ext = externalOf(f.id)
     return {
       id: f.id, project: r?.project || projectOf(f.cwd || r?.cwd || ''), title: r?.title || ext?.name || f.title || 'Untitled session', cwd: f.cwd || r?.cwd || '', branch: f.branch, model: t?.model || r?.model || f.model, size: f.size, last: f.last,
       active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, parentId: r?.parent_id ?? null, split: r?.branch ?? '', born: r?.created_at ?? 0, merged: !!r?.merged_at, cost: r?.cost ?? 0,
-      state: t?.session ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.session ? { status: ext.status, app: driver.appName(ext.app) } : null,
+      state: t?.session ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.session ? { status: ext.status, app: appName(ext.app) } : null,
     }
   })
   for (const r of rows.values()) {
@@ -456,14 +475,14 @@ export const commands = (cwd: string) => setting<any[]>(`commands:${cwd}`, [])
 
 export function watchSessions() {
   const look = () => {
-    const now = driver.externals()
+    const now = externals()
     for (const t of liveThreads()) now.delete(t.id) // our own processes
     for (const [id, e] of now) {
       const before = external.get(id)
       if (before?.status !== e.status) {
         if (e.status === 'busy') needless(id)
         threads.get(id)?.emit('state'); changed('threads')
-        if (before?.status === 'busy' && e.status === 'idle') emit('session.idle', `${e.name || 'A session'} finished in ${driver.appName(e.app)}`, { thread: id, project: projectOfThread(id), name: e.name, app: e.app }, id)
+        if (before?.status === 'busy' && e.status === 'idle') emit('session.idle', `${e.name || 'A session'} finished in ${appName(e.app)}`, { thread: id, project: projectOfThread(id), name: e.name, app: e.app }, id)
       }
     }
     for (const id of external.keys()) if (!now.has(id)) { threads.get(id)?.emit('state'); changed('threads') }

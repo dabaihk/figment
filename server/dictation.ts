@@ -6,7 +6,7 @@ import { childEnv } from './config.ts'
 import { agents } from './team.ts'
 import { projectById, projects } from './projects.ts'
 import { Problem } from './threads.ts'
-import { driver } from './drivers/index.ts'
+import { drivers } from './drivers/index.ts'
 
 const LONGEST = 6000, PATIENCE = 30_000
 const TERMS = 'Claude Code, Claude, Anthropic, Opus, Sonnet, Haiku, Figment, MCP, API, SDK, CLI, OAuth, JSON, YAML, regex, localhost, npm, Node, TypeScript, React, Vite, CSS, SQL, SQLite, Postgres, Docker, Git, GitHub, commit, branch, worktree, rebase, merge, pull request, repo, diff, webhook, cron, endpoint, async, WebSocket, Cloudflare, frontend, backend, deploy'
@@ -39,7 +39,7 @@ export async function correct(project: string, said: string, cwd: string): Promi
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), PATIENCE)
   try {
     const names = [...new Set([...agents(project).map(a => a.name), projectById(project).name, ...projects().map(p => p.name), basename(cwd), await branchOf(cwd)])].filter(Boolean)
-    const text = await driver.once({ system: RULES, prompt: `Names in use: ${names.join(', ')}\nCommon terms: ${TERMS}\n\n<dictated>\n${said}\n</dictated>`, title: 'Dictation', stop })
+    const text = await drivers.claude.once({ system: RULES, prompt: `Names in use: ${names.join(', ')}\nCommon terms: ${TERMS}\n\n<dictated>\n${said}\n</dictated>`, title: 'Dictation', stop })
     if (text === undefined) throw new Error('no result')
     return { text: plausible(said, text) ? text : said }
   } catch (e) { console.error('dictation:', e instanceof Error ? e.message : e); throw new Problem('Claude could not check the wording. It stays as it was heard.', 502) } finally { clearTimeout(timer); busy-- }
