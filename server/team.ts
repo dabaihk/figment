@@ -116,7 +116,7 @@ export function updateTask(id: number, body: any, by = 'you') {
   if (p.status === 'running' && old.status !== 'running') p.status = 'ready' // the dispatcher starts it
   if (p.status === 'ready' && !(p.agent_id ?? old.agent_id)) throw new Problem('Assign an agent first, then the task can start.')
   if (p.depends?.includes(id)) throw new Problem('A task cannot wait for itself.')
-  if (old.status === 'running' && p.status && p.status !== 'running') stopRun(old.last_run, p.status)
+  if (old.status === 'running' && p.status && p.status !== 'running') void stopRun(old.last_run, p.status)
   update('tasks', 'id', id, { ...p, updated_at: Date.now(), ...(p.status === 'done' && old.status !== 'done' ? { done_at: Date.now() } : {}) })
   const t = taskById(id)
   if (p.status && t.status !== old.status) moved(t, by)
@@ -234,6 +234,8 @@ async function round() {
     if ([...live.values()].filter(l => l.thread.state !== 'waiting').length >= capacity().crew || !hasRoom() || overLimit(held([...live.values()]))) return
     if (!isOpen(t.project) || own(t.project, 'paused', false)) continue
     const a = one('select * from agents where id=? and enabled=1 and archived=0', t.agent_id)
+    // Started again while its last run is still stopping: that one ends first.
+    if ([...live.values()].some(l => l.taskId === t.id)) continue
     const mine = [...live.values()].filter(l => l.agent.id === a?.id)
     if (!a || mine.length >= atOnce(a)) continue
     if (a.day_budget > 0 && spentToday(a.id) + held(mine) >= a.day_budget) continue
@@ -301,7 +303,8 @@ function ended(l: Live, r: TurnResult) {
   update('runs', 'id', l.runId, { status: outcome === 'failed' ? 'failed' : outcome === 'stopped' ? 'stopped' : 'succeeded', ended_at: Date.now(), outcome, summary, error: r.ok ? '' : r.error })
   // Let the final words reach the transcript, then free the slot.
   setTimeout(() => { if (l.thread.state === 'ready' && ![...live.values()].some(x => x.thread === l.thread)) void l.thread.close(); void dispatch() }, 1500)
-  if (t.status === 'running') {
+  // Only the last run moves the task; an earlier one may end late. What the last run hands in counts even if the task was marked as blocked meanwhile.
+  if (t.last_run === l.runId && (t.status === 'running' || (t.status === 'blocked' && l.finish && outcome !== 'stopped'))) {
     if (outcome === 'failed' || outcome === 'blocked' || outcome === 'stopped') {
       if (r.error && !l.finish) comment(t.id, 'figment', `The run ended with an error: ${r.error}`)
       setStatus(t.id, t.kind === 'review' ? 'canceled' : 'blocked')
@@ -325,7 +328,14 @@ function ended(l: Live, r: TurnResult) {
 }
 /** A lead that finished without a verdict leaves the decision to the person. */
 function handBack(t: any) { const s = t.subject_id && taskById(t.subject_id); if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
-function stopRun(runId: number, _to: string) { const l = live.get(runId); if (!l) return; l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }; void l.thread.stop() }
+async function stopRun(runId: number, _to: string) {
+  const l = live.get(runId); if (!l) return
+  l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }
+  await l.thread.stop()
+  // Between two turns, waiting for work in the background, it has no turn whose end would end the run.
+  if (live.get(runId) === l) await l.thread.close()
+  if (live.get(runId) === l) ended(l, { ok: false, text: '', error: '', cost: 0, turns: 0, tokensIn: 0, tokensOut: 0, background: 0, interrupted: true })
+}
 export function setPaused(project: string, p: boolean) { setOwn(project, 'paused', p); changed('settings'); emit(p ? 'team.paused' : 'team.resumed', p ? 'The team was paused' : 'The team was resumed', { project }); if (!p) void dispatch() }
 
 // ---------------------------------------------------------------- tools
@@ -425,6 +435,14 @@ export function leave() { for (const l of [...live.values()]) if (l.finish) ende
 export function startTeam() {
   // Once: agents took one task at a time because the form said so. Now 0 stands for as many as fit.
   if (!setting('side_by_side', false)) { run('update agents set max_parallel=0 where max_parallel=1'); setSetting('side_by_side', true) }
+  // Once: work that was handed in as done, but stayed blocked because an earlier run of it ended late.
+  if (!setting('late_ends', false)) {
+    for (const t of tasks(`t.status='blocked' and t.kind='task'`)) {
+      const [last, ...before] = all('select outcome, verdict from runs where task_id=? order by id desc', t.id)
+      if (last?.outcome === 'done' && !last.verdict && before.some(r => r.outcome === 'stopped')) setStatus(t.id, 'review')
+    }
+    setSetting('late_ends', true)
+  }
   extensions.spent = usd => setSetting(dayKey(), setting(dayKey(), 0) + usd)
   extensions.mcp = t => ({ crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: crewTools(t) as any, alwaysLoad: true } as any) })
   // Runs that were under way when the service stopped go on in the same session, with their next turn.
