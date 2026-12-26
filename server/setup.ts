@@ -1,7 +1,7 @@
 // The setup of a project as one document: mission, agents and workflows, by name. The API for changing it is the same for
 // scripts (over HTTP) and agents (as crew tools), with one difference: what an agent hands in is a proposal. It is tried out
 // and rolled back, and nothing of it holds until the captain accepts it. An agent could otherwise give itself more rights.
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { all, insert, one, run, transaction, update } from './db.ts'
 import { changed, emit, hush } from './bus.ts'

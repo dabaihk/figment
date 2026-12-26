@@ -1,6 +1,6 @@
 // The team layer. An agent has a role, a goal and limits. Work reaches it as tasks; carrying out a task is a run,
 // and a run happens in a thread. Agents hand work in, report and pass tasks on through the `crew` tools.
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
@@ -483,7 +483,7 @@ export function startTeam() {
     setSetting('late_ends', true)
   }
   extensions.spent = usd => setSetting(dayKey(), setting(dayKey(), 0) + usd)
-  extensions.mcp = t => ({ crew: createSdkMcpServer({ name: 'crew', version: '1.0.0', tools: crewTools(t) as any, alwaysLoad: true } as any) })
+  extensions.tools = crewTools
   // Runs that were under way when the service stopped go on in the same session, with their next turn.
   for (const r of all(`select * from runs where status='running'`)) {
     update('runs', 'id', r.id, { status: 'stopped', ended_at: Date.now(), outcome: 'stopped', error: `Figment${CUT_OFF}` })

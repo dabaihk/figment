@@ -1,6 +1,6 @@
 // The ship's log. A built-in agent, the log keeper, turns what happened into a journal in order of time, and keeps a recap
 // of each day. Entries are only ever added; a day's recap is written again as the day goes on.
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { z } from 'zod'
@@ -11,7 +11,7 @@ import { changed, emit } from './bus.ts'
 import { queue } from './attention.ts'
 import { Problem, projectOfThread, type Thread } from './threads.ts'
 import { createTask, overLimit, toolsFor } from './team.ts'
-import { listFiles, readBack } from './transcripts.ts'
+import { driver } from './drivers/index.ts'
 
 const HOUR = 3_600_000, AWAY = 20 * 60_000, now = () => Date.now()
 const stamp = (ms: number) => new Date(ms).toLocaleString('sv-SE', { timeZone: config.timezone }).slice(0, 16)
@@ -30,7 +30,7 @@ const since = (project: string) => Math.max(own(project, 'journal_until', now() 
 // ---------------------------------------------------------------- what happened
 const sessions = (project: string, from: number) => {
   const crew = new Set(all('select id from threads where agent_id is not null').map(r => r.id))
-  return listFiles().filter(f => f.mtime > from && !crew.has(f.id) && projectOfThread(f.id, f.cwd ?? '') === project).sort((a, b) => b.mtime - a.mtime).slice(0, 12)
+  return driver.sessions().filter(f => f.mtime > from && !crew.has(f.id) && projectOfThread(f.id, f.cwd ?? '') === project).sort((a, b) => b.mtime - a.mtime).slice(0, 12)
 }
 const records = (project: string, from: number, to: number) => ({
   runs: all(`select r.*, t.title, a.name from runs r join tasks t on t.id=r.task_id left join agents a on a.id=r.agent_id where t.project=? and t.kind<>'journal' and r.ended_at>? and r.ended_at<=? order by r.ended_at`, project, from, to),
@@ -57,7 +57,7 @@ async function chronicle(project: string, from: number, to: number) {
     // The last thing said before each new request is the answer to the one before.
     // A branch begins as a copy of the conversation it left. Only what came after is its own.
     const born = one('select created_at from threads where id=? and parent_id is not null', f.id)?.created_at ?? 0
-    const items = readBack(f.file, Infinity, 120).items.filter(i => i.ts > Math.max(from, born) && i.ts <= to && !i.parent && (i.kind === 'user' || i.kind === 'text')), turns: { at: number; ask: string; answer: string }[] = []
+    const items = driver.back(f.file, Infinity, 120).items.filter(i => i.ts > Math.max(from, born) && i.ts <= to && !i.parent && (i.kind === 'user' || i.kind === 'text')), turns: { at: number; ask: string; answer: string }[] = []
     for (const i of items) { if (i.kind === 'user') turns.push({ at: i.ts, ask: i.text ?? '', answer: '' }); else { if (!turns.length) turns.push({ at: i.ts, ask: '', answer: '' }); const t = turns.at(-1)!; t.answer = i.text ?? ''; if (!t.ask) t.at = i.ts } }
     for (const t of turns.slice(-8)) add(t.at, `Session "${f.title}"${t.ask ? ` was asked: ${cut(t.ask, 300)}` : ''}${t.answer ? ` | It said: ${cut(t.answer, 600)}` : ''}`)
   }

@@ -1,27 +1,16 @@
+// How the Claude driver reads past sessions; the rest of the server goes through the driver.
 // Claude Code keeps every session as a JSON-lines file. These can pass 100 MB, so nothing here reads one whole:
 // the list reads the ends of each file, and a thread is read backwards in pieces.
-import { execFileSync } from 'node:child_process'
 import { closeSync, existsSync, openSync, readFileSync, readSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { config } from './config.ts'
+import { processOf } from './processes.ts'
+import { Items, type External, type Item, type SessionFile } from './drivers/driver.ts'
 
-export type Item = {
-  id: string
-  kind: 'user' | 'text' | 'thinking' | 'tool' | 'notice' | 'result'
-  ts: number
-  parent?: string
-  text?: string
-  images?: string[]
-  live?: boolean
-  tone?: 'info' | 'error' | 'agent' | 'back'
-  tool?: { name: string; input: any; result?: string; images?: string[]; error?: boolean; done?: boolean; elapsed?: number; clipped?: boolean }
-  meta?: Record<string, any>
-}
 const RESULT_CHARS = 24_000
 const projects = () => join(config.claudeDir, 'projects')
 
 // ---------------------------------------------------------------- list
-export type SessionFile = { id: string; file: string; size: number; mtime: number; title: string; first: string; last: string; cwd: string; branch: string; model: string }
 const seen = new Map<string, SessionFile>()
 const SID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/
 
@@ -83,17 +72,6 @@ export function fileOf(id: string): string | undefined {
 }
 
 // ---------------------------------------------------------------- sessions other programs have open
-export type External = { pid: number; id: string; status: string; name: string; app: string; since: number }
-/** Parent and start time of a process; undefined when it is gone. Linux reads them for free, elsewhere `ps` is asked once per process. */
-const parents = new Map<number, number>()
-export function processOf(pid: number): { parent: number; start?: string } | undefined {
-  if (process.platform === 'linux') {
-    try { const stat = readFileSync(`/proc/${pid}/stat`, 'utf8'), f = stat.slice(stat.lastIndexOf(')') + 2).split(' '); return { parent: Number(f[1]), start: f[19] } } catch { return }
-  }
-  try { process.kill(pid, 0) } catch { parents.delete(pid); return }
-  if (!parents.has(pid)) { try { parents.set(pid, Number(execFileSync('ps', ['-o', 'ppid=', '-p', String(pid)], { timeout: 2000 }).toString().trim())) } catch { return } }
-  return { parent: parents.get(pid)! }
-}
 export function externals(): Map<string, External> {
   const out = new Map<string, External>()
   const dir = join(config.claudeDir, 'sessions')
@@ -193,24 +171,6 @@ export function toItems(d: any): Item[] {
     if (d.subtype === 'informational' && d.content && !d.isMeta) return [{ id: d.uuid, kind: 'notice', ts, text: String(d.content).slice(0, 800) }]
   }
   return []
-}
-
-/** Items in order, addressed by id. */
-export class Items {
-  list: Item[] = []
-  private at = new Map<string, Item>()
-  /** Applies an item and returns it as it now stands. */
-  put(i: Item): Item {
-    const old = this.at.get(i.id)
-    if (!old) { this.at.set(i.id, i); this.list.push(i); return i }
-    if (i.tool && old.tool) {
-      old.tool = { ...old.tool, ...Object.fromEntries(Object.entries(i.tool).filter(([k, v]) => v !== undefined && !(k === 'name' && !v))) } as Item['tool']
-      if (i.meta) old.meta = { ...old.meta, ...i.meta }
-    } else Object.assign(old, i)
-    return old
-  }
-  remove(id: string) { if (this.at.delete(id)) this.list = this.list.filter(i => i.id !== id) }
-  get(id: string) { return this.at.get(id) }
 }
 
 const WANTED = /"type":"(user|assistant|system|attachment)"/

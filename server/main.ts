@@ -36,7 +36,8 @@ import * as quartermaster from './quartermaster.ts'
 import { guide } from './guide.ts'
 import { nodeTypes } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
-import { subagent, readBack, fileOf, Items } from './transcripts.ts'
+import { driver } from './drivers/index.ts'
+import { Items, type Op } from './drivers/driver.ts'
 
 const { Problem } = T
 const claude = config.claudePath
@@ -86,11 +87,11 @@ on('GET', '/api/threads', c => T.listThreads(c.project))
 on('POST', '/api/threads', async c => { const t = await T.startThread({ ...pickStart(c.body), human: true, project: c.project, cwd: files.allowed(c.body.cwd || projects.projectById(c.project).folder) }); return { id: t.id } })
 const pickStart = (b: any) => ({ prompt: String(b.prompt ?? ''), images: b.images ?? [], model: b.model, effort: b.effort, mode: T.MODES.includes(b.mode) ? b.mode : 'default', title: b.title })
 on('GET', '/api/threads/:id/earlier', c => {
-  const file = fileOf(c.p[0]); if (!file) return { items: [], start: 0 }
-  const r = readBack(file, Number(c.q.get('before'))), items = new Items(); r.items.forEach(i => items.put(i))
+  const file = driver.fileOf(c.p[0]); if (!file) return { items: [], start: 0 }
+  const r = driver.back(file, Number(c.q.get('before'))), items = new Items(); r.items.forEach(i => items.put(i))
   return { items: items.list, start: r.start }
 })
-on('GET', '/api/threads/:id/subagent/:id', c => subagent(c.p[0], c.p[1]))
+on('GET', '/api/threads/:id/subagent/:id', c => driver.subagent(c.p[0], c.p[1]))
 on('POST', '/api/threads/:id/send', c => T.thread(c.p[0]).send(String(c.body.text ?? ''), c.body.images ?? [], c.body.how, { human: true }))
 on('POST', '/api/threads/:id/stop', c => T.thread(c.p[0]).stop())
 on('POST', '/api/threads/:id/close', c => T.thread(c.p[0]).close())
@@ -104,8 +105,8 @@ on('POST', '/api/threads/:id/discard', c => branches.discard(c.p[0]))
 on('POST', '/api/threads/:id/takeover', c => T.takeOver(c.p[0]))
 on('POST', '/api/threads/:id/rename', c => T.rename(c.p[0], String(c.body.title ?? '')))
 on('POST', '/api/threads/:id/mark', c => T.mark(c.p[0], Object.fromEntries(['pinned', 'archived', 'unread'].filter(k => typeof c.body[k] === 'boolean').map(k => [k, c.body[k]]))))
-on('POST', '/api/threads/:id/rewind', async c => { const t = T.thread(c.p[0]); if (!t.q) throw new Problem('Files can be rewound only while the session is running here.'); return t.q.rewindFiles(c.body.message, { dryRun: !!c.body.dry }) })
-on('POST', '/api/threads/:id/background/:id/stop', c => T.thread(c.p[0]).q?.stopTask(c.p[1]))
+on('POST', '/api/threads/:id/rewind', async c => { const t = T.thread(c.p[0]); if (!t.session) throw new Problem('Files can be rewound only while the session is running here.'); return t.session.rewind(c.body.message, !!c.body.dry) })
+on('POST', '/api/threads/:id/background/:id/stop', c => T.thread(c.p[0]).session?.stopJob(c.p[1]))
 on('POST', '/api/dictation', c => dictation.correct(c.project, String(c.body.text ?? ''), files.allowed(c.body.cwd || projects.projectById(c.project).folder)))
 on('GET', '/api/commands', c => T.commands(c.q.get('cwd') ?? ''))
 on('PUT', '/api/queue/:n', c => { run('update queue set text=? where id=?', String(c.body.text ?? ''), Number(c.p[0])); poke(c.body.thread) })
@@ -302,7 +303,7 @@ function connect(ws: WebSocket) {
       if (m.t === 'watch' && !watching.has(m.id)) {
         const t = T.thread(m.id); t.load(); t.viewers++; t.follow()
         run('update threads set unread=0 where id=? and unread=1', m.id)
-        const ops = (o: T.Op[]) => say(ws, { t: 'ops', id: m.id, ops: o }), state = () => say(ws, { t: 'thread', id: m.id, view: t.view() })
+        const ops = (o: Op[]) => say(ws, { t: 'ops', id: m.id, ops: o }), state = () => say(ws, { t: 'thread', id: m.id, view: t.view() })
         t.on('ops', ops); t.on('state', state)
         watching.set(m.id, () => { t.off('ops', ops); t.off('state', state); if (!--t.viewers) t.unfollow() })
         say(ws, { t: 'snapshot', id: m.id, items: t.items.list.slice(-400), start: t.start, view: t.view() })

@@ -2,7 +2,7 @@
 // It asks, stands still with its work in hand, and goes on where it was once the captain did it. The command it wants run is put
 // into a terminal on the card, but not started: only the captain presses Enter.
 import { stripVTControlCharacters } from 'node:util'
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { changed } from './bus.ts'
 import { guard, toolsForAll } from './team.ts'

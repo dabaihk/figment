@@ -2,7 +2,7 @@
 // a copy of the drawing, so that a change never reaches what is under way. All state is in the database; a restart loses nothing.
 //   A step starts when every way that leads to it is settled, and at least one was taken. If none was, it is passed over.
 //   A way that leads back to an earlier step starts a new round from there, `max_rounds` times at most.
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { config } from './config.ts'

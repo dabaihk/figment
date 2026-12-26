@@ -1,6 +1,6 @@
 // What belongs to an agent itself, above any single task: what it remembers, and what it may do without asking.
 // It keeps its memory by itself. It can give up rights by itself too; more of them only the captain grants.
-import { tool } from '@anthropic-ai/claude-agent-sdk'
+import { tool } from './tool.ts'
 import { z } from 'zod'
 import { all, insert, one, run } from './db.ts'
 import { changed, emit } from './bus.ts'
