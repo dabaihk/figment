@@ -122,7 +122,7 @@ await f.turn(b, () => f.api('POST', `/api/threads/${branch.id}/send`, { text: 'r
 const sent = JSON.stringify(openai.requests.at(-1).input)
 check('a fork knows what came before and no more', sent.includes('a second turn') && !sent.includes('after the restart') && /tried/.test(last(b)), last(b)); check('and has the same limits', !existsSync(join(f.dir, 'escaped')))
 await f.turn(b, () => f.api('POST', `/api/threads/${branch.id}/send`, { text: 'crew: list_channels {}' })); check('its crew tools work', b.list().some(i => i.tool?.name === 'mcp__crew__list_channels' && !i.tool.error))
-const state = await f.api('GET', '/api/state'); check('the page is not offered Codex', !/codex|gpt-/i.test(JSON.stringify([state.models, state.limits, state.account])))
+const state = await f.api('GET', '/api/state'); check('Claude and the crew see nothing of the models and limits of Codex', !/codex|gpt-/i.test(JSON.stringify([state.models, state.limits, state.account, await f.api('GET', '/api/agents')])))
 check('Codex got a home of its own', existsSync(join(home, 'sessions')) && !existsSync(join(f.dir, '.codex/config.toml')))
 w.close(); b.close(); await f.stop()
 

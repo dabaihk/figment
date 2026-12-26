@@ -7,6 +7,8 @@ import { createHash, randomBytes } from 'node:crypto'
 import { WebSocketServer, type WebSocket } from 'ws'
 import { config } from './config.ts'
 import { login } from './login.ts'
+import * as codexAccount from './drivers/codex-account.ts'
+import { isInstalled } from './drivers/codex.ts'
 import { all, one, run, setSetting, setting } from './db.ts'
 import { bus, changed } from './bus.ts'
 import * as auth from './auth.ts'
@@ -58,14 +60,24 @@ const on = (method: string, path: string, h: Handler) => routes.push({ method, m
 const build = () => { try { return /<script[^>]* src="([^"]+)"/.exec(readFileSync(join(import.meta.dirname, '../dist/index.html'), 'utf8'))?.[1] ?? '' } catch { return '' } }
 const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Missing ${what}.`); return v }
 
+/** Nothing where Codex is not installed. Who is signed in is only told to the page of the settings. */
+const codexState = async () => await isInstalled() ? { account: codexAccount.account().state, models: T.models('codex'), limits: setting('limits:codex', {}) } : null
 on('GET', '/api/state', async c => ({
   build: build(), who: c.who, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
-  models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
+  codex: await codexState(), models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
   slots: { used: T.liveThreads().length, ...T.capacity(), working: team.liveRuns().length, low: T.lowMemory(), chosen: { max: setting('max_live', 0), crew: setting('max_crew', 0) } }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - T.freeMemory() / totalmem() },
   folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
 on('POST', '/api/account/check', () => readAccount(true).then(v => { changed('account'); return v }))
 on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${config.claudePath} auth login --console`))
+on('GET', '/api/codex', () => codexAccount.page())
+on('POST', '/api/codex/check', () => codexAccount.page(true))
+on('POST', '/api/codex/signin', async () => { if (!await isInstalled()) throw new Problem('Codex is not installed on this server.', 409); return codexAccount.signIn() })
+on('POST', '/api/codex/cancel', () => codexAccount.cancel())
+on('POST', '/api/codex/signout', async () => {
+  const open = T.liveThreads().filter(t => t.backend === 'codex'); if (open.some(t => t.state !== 'ready')) throw new Problem('A Codex session is at work. Stop it first.', 409)
+  await Promise.all(open.map(t => t.close())); return codexAccount.signOut()
+})
 on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
 on('PUT', '/api/captain', c => faces.saveCaptain(c.body))
@@ -192,7 +204,7 @@ on('PUT', '/api/plugins/:id/skills/:id', c => plugins.give(c.p[0], c.p[1], (c.bo
 on('POST', '/api/skills', c => plugins.writeSkill(c.body))
 on('DELETE', '/api/skills/:id', c => plugins.dropSkill(c.p[0]))
 
-on('GET', '/api/trust', c => T.trustOf(files.allowed(need(c.q.get('cwd'), 'folder'))))
+on('GET', '/api/trust', c => T.trustOf(files.allowed(need(c.q.get('cwd'), 'folder')), c.q.get('backend') === 'codex' ? 'codex' : 'claude'))
 on('GET', '/api/files', c => files.list(c.q.get('path') || projects.projectById(c.project).folder))
 on('GET', '/api/file', c => files.read(need(c.q.get('path'), 'path')))
 on('PUT', '/api/file', c => files.write(need(c.body.path, 'path'), String(c.body.text ?? ''), c.body.mtime))

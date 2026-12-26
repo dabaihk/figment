@@ -31,7 +31,7 @@ One person can run a whole ship, if the crew handles the routine and the captain
 
 ## Try it
 
-You need Node 22.18 or later, git, and credentials for Claude.
+You need Node 22.18 or later, git, and credentials for Claude. Codex is optional: where `codex` is installed, you can also start sessions with it.
 
 ```bash
 npm ci
@@ -67,6 +67,7 @@ Agents spend money while you are away. There are limits per run, per agent and p
 - Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text. When you stop, a small Claude model corrects misheard names and terms, which takes a moment and a little of your usage; one click undoes it. Claude Code's own dictation cannot be used here: it needs a microphone on the machine it runs on and has no interface for other programs.
 - Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
 - Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
+- With [Codex](docs/codex.md) installed on the server, you choose it when you start a session. Sign in with ChatGPT under Settings; Figment keeps that login apart from your own `~/.codex`. Codex sessions run in a sandbox without a network, and show tokens instead of dollars. The crew works with Claude only, and OpenAI API keys are not supported.
 - The ship's language is one file, [`web/src/voice.ts`](web/src/voice.ts). Change it there if you prefer plain words.
 - How it is built: [docs/architecture.md](docs/architecture.md). How to help: [CONTRIBUTING.md](CONTRIBUTING.md).
 

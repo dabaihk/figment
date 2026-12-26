@@ -51,7 +51,7 @@ What Figment needs from the program that does the thinking is written down in `s
 | `Event` | What comes back: items, questions that wait for an answer, the result of a turn, status and retries, background jobs, limits, models, commands, hooks, and the end of the program |
 | `can` | What a driver supports. It says so where its program lacks something |
 
-A thread keeps its program for life: `threads.backend` says which (`claude` or `codex`), and `threads.native_id` holds the id the program gave it, where that is not Figment's own. `server/drivers/codex.ts` drives Codex and is described in `docs/codex.md`. It can be reached through the API only (`backend` in `POST /api/threads`); the page does not offer it yet.
+A thread keeps its program for life: `threads.backend` says which (`claude` or `codex`), and `threads.native_id` holds the id the program gave it, where that is not Figment's own. `server/drivers/codex.ts` drives Codex and is described in `docs/codex.md`; `server/drivers/codex-account.ts` signs it in and out, with a process that belongs to no session. The person chooses the program when a session starts (`backend` in `POST /api/threads`). Agents work with Claude only. The page hides what `can` lacks, and says nothing of Codex where it is not installed.
 
 `server/private.ts` lists the folders no session may look into or change. Each driver translates that one list: into rules for the file tools of Claude Code, and into the sandbox profile of Codex. `server/login.ts` decides whether Claude runs on a login or on an API key; `childEnv()` takes such keys out of everything else.
 

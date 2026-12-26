@@ -109,7 +109,7 @@ function mayOpen(cwd: string) {
 const OFF = ['plugins', 'remote_plugin', 'apps']
 type Asked = { id: number | string; method: string; params: any }
 class Refused extends Error {}
-class Server {
+export class Server {
   private n = 0; private rest = ''; private waiting = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>()
   private p: ReturnType<typeof launch>
   said = ''; gone = false; ended: Promise<void>
@@ -188,7 +188,11 @@ const piece = (file: string, from: number, end?: number) => { const b = readFile
 // ---------------------------------------------------------------- what it shows
 /** Codex wraps a command in a shell. Taken off only where nothing in it was quoted, so that a card never shows another command. */
 const plain = (c: string) => /^\/\S*sh -lc '([^']*)'$/.exec(c)?.[1] ?? c
-const patch = (c: FileUpdateChange[]) => ({ files: c.map(f => f.path), diff: c.map(f => `${f.kind.type} ${f.path}${f.kind.type === 'update' && f.kind.move_path ? ` -> ${f.kind.move_path}` : ''}\n${f.diff}`).join('\n') })
+/** The changes as one diff, with a line that names the file before each. A new or removed file comes as its bare text. */
+const patch = (c: FileUpdateChange[]) => ({ files: c.map(f => f.path), diff: c.map(f => {
+  const sign = f.kind.type === 'add' ? '+' : f.kind.type === 'delete' ? '-' : '', bare = sign && !/^@@ -/.test(f.diff)
+  return `@@ -1 +1 @@ ${f.kind.type} ${f.path}${f.kind.type === 'update' && f.kind.move_path ? ` -> ${f.kind.move_path}` : ''}\n${bare ? f.diff.replace(/\n$/, '').split('\n').map(l => sign + l).join('\n') : f.diff.replace(/\n$/, '')}`
+}).join('\n') })
 const contentText = (c: { text?: string }[] | null | undefined) => (c ?? []).map(i => i.text ?? '').filter(Boolean).join('\n')
 function show(i: ThreadItem, turn: string, done: boolean): Item | undefined {
   const base = { id: `${turn}:${i.id}`, ts: Date.now(), live: done ? undefined : true }
@@ -211,6 +215,11 @@ const reasonOf = (e: TurnError | null | undefined) => { const k = e?.codexErrorI
 const LEAVES = 'It asks to leave the sandbox. If you allow it, it can write anywhere on this server except in the private folders, also where this session otherwise may only read.'
 const MAY_LEAVE = 'Codex does not say whether this one stays in the sandbox. If it does not, it can write anywhere on this server except in the private folders.'
 
+/** The windows of a plan, by their length: there is no fixed set of them. */
+export const limitsOf = (r: RateLimits) => [r.primary, r.secondary].flatMap(w => w ? [{ name: `${w.windowDurationMins ?? 0}m`, info: { usedPercent: w.usedPercent, minutes: w.windowDurationMins, resetsAt: w.resetsAt, plan: r.planType, credits: r.credits, reached: r.rateLimitReachedType, spendControl: r.spendControlReached } }] : [])
+export const modelsOf = (list: Model[]) => list.filter(m => !m.hidden).map(m => ({ value: m.model, displayName: m.displayName, description: m.description, isDefault: m.isDefault, supportedEffortLevels: m.supportedReasoningEfforts.map(e => e.reasoningEffort) }))
+const when = (seconds: number) => new Date(seconds * 1000).toLocaleString('en-GB', { timeZone: config.timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+
 // ---------------------------------------------------------------- a session
 class CodexSession implements Session {
   ended: Promise<void>
@@ -224,7 +233,7 @@ class CodexSession implements Session {
   private total?: TokenUsage; private base?: TokenUsage; private context = { used: 0, max: 0 }
   private asks = new Map<string, AbortController>(); private calls = new Set<AbortController>()
   private standard = { model: '', effort: '' }; private models: Model[] = []
-  private retries = 0; private changing = 0; private settings?: ThreadSettings
+  private full?: number; private bought = false; private retries = 0; private changing = 0; private settings?: ThreadSettings
 
   constructor(s: Setup, on: (e: Event) => void) {
     this.s = s; this.on = on; this.want = LIMITS[s.mode]
@@ -243,6 +252,9 @@ class CodexSession implements Session {
   private async start() {
     const { s } = this
     await this.server.greet()
+    const { account } = await this.server.ask<{ account: { type: string } | null }>('account/read', { refreshToken: false }).catch(() => ({ account: null }))
+    if (account && account.type !== 'chatgpt') throw new Error('Codex would use an API key here, billed per token. Figment does not support that yet. Sign in with ChatGPT under Settings.')
+    if (!account && !config.codexTestApi) throw new Error('Codex is not signed in. Sign in with ChatGPT under Settings.')
     const common = { ...terms(s), developerInstructions: s.append || undefined }, resume = s.resume && !!s.native
     const o = resume
       ? await opened(this.server, 'thread/resume', { threadId: s.native, excludeTurns: true, ...common }, this.want)
@@ -256,9 +268,9 @@ class CodexSession implements Session {
     this.on({ type: 'native', id: this.thread }); this.on({ type: 'ready', max: this.context.max })
     void this.server.ask<{ data: Model[] }>('model/list', {}).then(r => {
       this.models = r.data
-      this.on({ type: 'models', models: r.data.filter(m => !m.hidden).map(m => ({ value: m.model, displayName: m.displayName, description: m.description, isDefault: m.isDefault, supportedEffortLevels: m.supportedReasoningEfforts.map(e => e.reasoningEffort) })) })
+      this.on({ type: 'models', models: modelsOf(r.data) })
     }).catch(() => {})
-    if (!config.codexTestApi) void this.server.ask<{ rateLimits: RateLimits }>('account/rateLimits/read', {}).then(r => this.limits(r.rateLimits)).catch(() => {})
+    void this.server.ask<{ rateLimits: RateLimits }>('account/rateLimits/read', {}).then(r => this.limits(r.rateLimits)).catch(() => {})
   }
 
   // ---- what is said to it
@@ -355,18 +367,22 @@ class CodexSession implements Session {
     this.total = u.total; this.context = { used: u.last.totalTokens, max: u.modelContextWindow ?? this.context.max }
   }
   private limits(r: RateLimits) {
-    for (const w of [r.primary, r.secondary]) if (w) this.on({ type: 'limit', name: `${w.windowDurationMins ?? 0}m`, info: { usedPercent: w.usedPercent, minutes: w.windowDurationMins, resetsAt: w.resetsAt, plan: r.planType, credits: r.credits, reached: r.rateLimitReachedType, spendControl: r.spendControlReached } })
+    // A refusal can come with a message that names no window at all: what was known still holds.
+    const all = limitsOf(r); if (!all.length) return
+    for (const l of all) this.on({ type: 'limit', ...l })
+    this.full = all.filter(l => l.info.usedPercent >= 100 && l.info.resetsAt).map(l => l.info.resetsAt!).sort((a, b) => b - a)[0]
+    if (this.full && (r.credits?.hasCredits || r.credits?.unlimited) && !this.bought) { this.bought = true; this.tell(`The ChatGPT plan is used up until ${when(this.full)}. Codex goes on with the credits bought for this account.`, 'info') }
   }
   private finish(t: Turn) {
     for (const a of [...this.asks.values(), ...this.calls]) a.abort()
     const now = this.total, base = this.base, used = (k: keyof TokenUsage) => now && base ? Math.max(0, now[k] - base[k]) : 0
-    const tokensIn = used('inputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', error = ok ? '' : t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')
+    const tokensIn = used('inputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', reason = reasonOf(t.error), until = reason === 'limit' && this.full ? ` The plan is used up until ${when(this.full)}.` : '', error = ok ? '' : (t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')) + until
     if (now) this.base = now
     const id = `${t.id}:end`, ms = t.durationMs ?? 0
     if (t.status === 'failed') this.write({ id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }, t.id)
-    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost: 0, ms, turns: this.steps, context: this.context.used } }, t.id)
+    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost: 0, tokens: { in: tokensIn, out: tokensOut }, ms, turns: this.steps, context: this.context.used } }, t.id)
     this.turn = ''; this.items.clear()
-    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost: 0, ms, turns: this.steps, tokensIn, tokensOut, reason: reasonOf(t.error) })
+    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost: 0, ms, turns: this.steps, tokensIn, tokensOut, reason })
   }
 
   // ---- what it asks
@@ -390,7 +406,7 @@ class CodexSession implements Session {
         const hit = hits(this.s.cwd, [...changes.flatMap(c => c.kind.type === 'update' && c.kind.move_path ? [c.path, c.kind.move_path] : [c.path]), ...(p.grantRoot ? [p.grantRoot] : [])]) ?? (p.grantRoot && holds(p.grantRoot))
         // Without the change itself nobody could tell what they allow.
         if (hit || !changes.length) { this.tell(hit ? `Refused without asking: ${hit} is private to this server.` : 'Refused: Codex did not say what it wanted to change.'); return server.answer(id, { decision: 'decline' }) }
-        return void this.card(id, { kind: 'permission', tool: 'Patch', input, description: p.grantRoot ? `It asks to write anywhere in ${p.grantRoot} for the rest of the session.` : undefined, reason: p.reason ?? undefined, canAlways: true }).then(decide)
+        return void this.card(id, { kind: 'permission', tool: 'Patch', input, title: input.files.length === 1 ? 'Change this file?' : `Change these ${input.files.length} files?`, description: p.grantRoot ? `It asks to write anywhere in ${p.grantRoot} for the rest of the session.` : undefined, reason: p.reason ?? undefined, canAlways: true }).then(decide)
       }
       case 'item/permissions/requestApproval': return server.answer(id, { permissions: {}, scope: 'turn' })
       case 'mcpServer/elicitation/request': return server.answer(id, { action: 'decline', content: null, _meta: null })
@@ -431,6 +447,9 @@ const schema = (t: Tool) => { const { $schema, ...s } = z.toJSONSchema(z.object(
 // ---------------------------------------------------------------- the driver
 let looked: { at: number; version: string } | undefined
 const version = () => new Promise<string>((ok, no) => execFile(config.codexPath, ['--version'], { env: childEnv({ CODEX_HOME: config.codexHome }), timeout: 20_000 }, (e, out) => e ? no(new Error('Codex is not installed on this server, or it does not start.')) : ok(/\d+\.\d+\.\d+\S*/.exec(out)?.[0] ?? 'unknown')))
+let there: { at: number; value: Promise<boolean> } | undefined
+/** Asked by every page, so the answer may be some minutes old. */
+export const isInstalled = () => { if (!there || Date.now() - there.at > HOUR / 6) there = { at: Date.now(), value: version().then(() => true, () => false) }; return there.value }
 export const codex: Driver = {
   name: 'codex',
   can: { allow: false, steer: true, note: true, fork: true, rewind: false, stopJob: false, usage: true, plugins: false, hooks: false, commands: false, external: false, cost: false },

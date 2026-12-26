@@ -17,7 +17,7 @@ import type { Tool } from './tool.ts'
 
 export type Ask = {
   id: string; kind: 'permission' | 'question' | 'plan' | 'help'; tool: string; input: any; title?: string; description?: string
-  reason?: string; canAlways: boolean; at: number; thread: string; /** The terminal opened for it. */ term?: string
+  reason?: string; canAlways: boolean; at: number; thread: string; /** The program that asks. */ backend: Backend; /** The terminal opened for it. */ term?: string
 }
 type PendingAsk = Ask & { resolve: (a: Answer) => void }
 export type TurnResult = {
@@ -28,6 +28,16 @@ export class Problem extends Error { status: number; constructor(message: string
 const HELP = 'ask_for_help'
 export const MODES: Mode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk']
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+/** The efforts a model knows. Those of Claude are fixed; other programs say it with their models, and nothing is known before the first list. */
+function checkChoice(backend: Backend, model: string, effort: string) {
+  if (backend === 'claude') { if (effort && !EFFORTS.includes(effort)) throw new Problem('Unknown effort level.'); return }
+  const list = models(backend); if (!list.length) return
+  const m = list.find(m => model ? m.value === model : m.isDefault)
+  if (model && !m) throw new Problem(`${backend === 'codex' ? 'Codex' : backend} does not offer the model ${model}.`)
+  if (effort && m && !m.supportedEffortLevels.includes(effort)) throw new Problem(`${m.displayName} does not know the effort "${effort}". It takes ${m.supportedEffortLevels.join(', ')}.`)
+}
+const knows = (backend: Backend, model: string, effort: string) => { try { checkChoice(backend, model, effort); return true } catch { return false } }
 
 export type StartOptions = {
   cwd: string; prompt: string; images?: string[]; title?: string; model?: string; effort?: string; mode?: Mode
@@ -166,7 +176,7 @@ export class Thread extends EventEmitter {
   view() {
     const ext = externalOf(this.id)
     return {
-      id: this.id, state: this.state, model: this.model, effort: this.effort, mode: this.mode, cwd: this.cwd, asks: this.publicAsks(),
+      id: this.id, backend: this.backend, can: this.driver.can, state: this.state, model: this.model, effort: this.effort, mode: this.mode, cwd: this.cwd, asks: this.publicAsks(),
       branches: all('select id, title, branch, parent_at at, merged_at merged, archived, created_at from threads where parent_id=? order by created_at', this.id).map(b => ({ ...b, state: threads.get(b.id)?.session ? threads.get(b.id)!.state : 'rest' })),
       background: this.background.map(({ own, ...b }) => b), context: this.context, retry: this.retry, agentId: this.agentId, taskId: this.taskId, live: !!this.session,
       external: ext && !this.session ? ext : null, queue: all('select id, text, images from queue where thread_id=? order by position', this.id).map(r => ({ ...r, images: JSON.parse(r.images).length })),
@@ -254,7 +264,7 @@ export class Thread extends EventEmitter {
     this.spent += cost
     const seen = this.items.list.slice(-3).some(i => i.text && error && i.text.includes(error.slice(0, 80)))
     if (failed && error && !this.interrupted && !seen) this.ops([['put', { id: e.id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }]])
-    this.ops([['put', { id: `${e.id}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: e.ms, turns } }]])
+    this.ops([['put', { id: `${e.id}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: e.ms, turns, ...(this.driver.can.cost ? {} : { tokens: { in: tokensIn, out: tokensOut } }) } }]])
     run('update threads set cost=cost+?, active_at=?, unread=? where id=?', cost, Date.now(), this.viewers ? 0 : 1, this.id)
     if (leaving) return // cut off by the restart: the next start takes it up again
     const result: TurnResult = { ok: e.ok, text, error, cost, turns, tokensIn, tokensOut, background: this.background.length, interrupted: this.interrupted, reason: e.reason }
@@ -280,7 +290,7 @@ export class Thread extends EventEmitter {
       answer(a)
       this.set(this.asks.size ? 'waiting' : 'running'); this.announce(); changed('asks')
     }
-    this.asks.set(id, { ...rest, id, at: Date.now(), thread: this.id, resolve: done })
+    this.asks.set(id, { ...rest, id, at: Date.now(), thread: this.id, backend: this.backend, resolve: done })
     signal?.addEventListener('abort', () => done({ yes: false, why: 'Stopped.' }))
     this.set('waiting'); this.announce(); changed('asks')
     emit('thread.needs_you', kind === 'question' ? `${this.title()} has a question` : kind === 'plan' ? `${this.title()} has a plan to approve` : kind === 'help' ? `${this.title()} needs a hand` : `${this.title()} asks to use ${tool}`, { thread: this.id, project: this.project, ask: id, kind, tool, agent: this.agentId }, this.id)
@@ -371,7 +381,10 @@ export class Thread extends EventEmitter {
   }
   async configure(p: { model?: string; effort?: string; mode?: Mode }) {
     if (p.mode && !MODES.includes(p.mode)) throw new Problem('Unknown permission mode.')
-    if (p.effort && !EFFORTS.includes(p.effort)) throw new Problem('Unknown effort level.')
+    const model = p.model ?? this.model
+    checkChoice(this.backend, model, p.effort ?? '')
+    // The other model may not know the effort that was chosen for the first.
+    if (p.model !== undefined && p.effort === undefined && this.effort && !knows(this.backend, model, this.effort)) p = { ...p, effort: '' }
     if (p.model !== undefined && p.model !== this.model) { await this.session?.configure({ model: p.model }); this.model = p.model }
     if (p.mode && p.mode !== this.mode) { await this.session?.configure({ mode: p.mode }); this.mode = p.mode }
     if (p.effort !== undefined && p.effort !== this.effort) { await this.session?.configure({ effort: p.effort }); this.effort = p.effort }
@@ -418,6 +431,9 @@ export function thread(id: string): Thread {
   return t
 }
 export async function startThread(o: StartOptions): Promise<Thread> {
+  const backend = o.backend ?? 'claude'
+  if (backend !== 'claude' && o.agentId) throw new Problem('Agents work with Claude.')
+  if (backend !== 'claude') checkChoice(backend, o.model ?? '', o.effort ?? '')
   const t = new Thread(o.id ?? randomUUID())
   Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '', backend: o.backend ?? 'claude' })
   threads.set(t.id, t)
@@ -460,17 +476,17 @@ export function listThreads(project?: string) {
     const t = threads.get(f.id), ext = externalOf(f.id)
     return {
       id: f.id, project: r?.project || projectOf(f.cwd || r?.cwd || ''), title: r?.title || ext?.name || f.title || 'Untitled session', cwd: f.cwd || r?.cwd || '', branch: f.branch, model: t?.model || r?.model || f.model, size: f.size, last: f.last,
-      active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, parentId: r?.parent_id ?? null, split: r?.branch ?? '', born: r?.created_at ?? 0, merged: !!r?.merged_at, cost: r?.cost ?? 0,
+      active: Math.max(f.mtime, r?.active_at && r?.mine ? r.active_at : 0), pinned: !!r?.pinned, archived: !!r?.archived, unread: !!r?.unread, mine: !!r?.mine, agentId: r?.agent_id ?? null, taskId: r?.task_id ?? null, parentId: r?.parent_id ?? null, split: r?.branch ?? '', born: r?.created_at ?? 0, merged: !!r?.merged_at, cost: r?.cost ?? 0, backend: (r?.backend ?? 'claude') as Backend,
       state: t?.session ? t.state : 'rest', asks: t?.asks.size ?? 0, external: ext && !t?.session ? { status: ext.status, app: appName(ext.app) } : null,
     }
   })
   for (const r of rows.values()) {
     const t = threads.get(r.id)
-    if (t?.session) out.push({ id: r.id, project: r.project || projectOf(r.cwd), title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, state: t.state, asks: t.asks.size, external: null })
+    if (t?.session) out.push({ id: r.id, project: r.project || projectOf(r.cwd), title: r.title, cwd: r.cwd, branch: '', model: r.model, size: 0, last: '', active: r.active_at, pinned: !!r.pinned, archived: !!r.archived, unread: false, mine: true, agentId: r.agent_id, taskId: r.task_id, parentId: r.parent_id, split: r.branch, born: r.created_at, merged: !!r.merged_at, cost: r.cost, backend: r.backend, state: t.state, asks: t.asks.size, external: null })
   }
   return out.filter(t => !project || t.project === project).sort((a, b) => b.active - a.active)
 }
-export const models = () => setting<any[]>('models', [])
+export const models = (backend: Backend = 'claude') => setting<any[]>(own('models', backend), [])
 export const commands = (cwd: string) => setting<any[]>(`commands:${cwd}`, [])
 
 export function watchSessions() {
