@@ -3,6 +3,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { boot, check, failures } from './harness.ts'
 import { startOpenAI } from './mock-openai.ts'
@@ -41,6 +42,14 @@ try {
   await p.getByRole('button', { name: 'Sign in with ChatGPT' }).click(); await p.getByText(CODE).waitFor(); login.set('done', 'no'); await p.getByText('The sign-in did not work').waitFor(); check('a refusal is told', await p.getByText(CODE).count() === 0)
   await p.getByRole('button', { name: 'Sign in with ChatGPT' }).click(); await p.getByText(CODE).waitFor(); login.set('done', 'yes'); await p.getByText('Signed in with ChatGPT').waitFor(); check('the page notices the end by itself', await p.getByText(MAIL).count() === 1)
   await p.locator('.meters').getByText('Codex, week').waitFor(); const meters = await p.locator('.meters').innerText(); check('limits have the name of their length', /Codex, week\s+42%/.test(meters) && /Codex, 3 hour window\s+5%/.test(meters), meters)
+  // An agent on Codex, and a plan that ran out.
+  await p.getByRole('switch', { name: 'The crew may use ChatGPT credits' }).click(); await f.until('the setting', async () => (await f.api('GET', '/api/state')).credits); await f.api('PUT', '/api/settings', { codex_credits: false })
+  await p.goto(`${f.base}/team/new?role=Engineer`); await p.getByLabel('Name', { exact: true }).fill('Cody'); await p.getByLabel('Allowed without asking').waitFor(); await p.getByLabel('Program', { exact: true }).selectOption('codex')
+  check('with Codex the form has no rules, and says that the sandbox has no network', await p.getByLabel('Allowed without asking').count() === 0 && await p.getByText('has no network').count() === 1); await shot('agent')
+  await p.getByRole('button', { name: 'Create agent' }).click(); const cody = await f.until('the agent', async () => (await f.api('GET', '/api/agents')).find((a: any) => a.name === 'Cody')); check('the agent works with Codex', cody.backend === 'codex')
+  const d = new DatabaseSync(join(dir, 'data/figment.db')); d.prepare('insert into settings(key, value) values(?, ?)').run('stop:codex', JSON.stringify({ at: Date.now(), until: Date.now() + 3_600_000 })); d.close()
+  await p.goto(f.base); await p.getByText('The Codex plan has run out').waitFor(); await shot('plan'); check('the bridge says once that the plan ran out', await p.getByText('plan has run out').count() === 1)
+  await p.getByRole('button', { name: 'Try now' }).click(); await p.getByText('plan has run out').waitFor({ state: 'detached' }); await f.api('PUT', `/api/agents/${cody.id}`, { archived: true }); await p.goto(f.base + '/settings'); await p.locator('.meters').getByText('Codex, week').waitFor()
   check('bought credits are shown', /bought credits \(12\.50\)/.test(await p.locator('#codex').innerText())); await p.locator('#codex').scrollIntoViewIfNeeded(); await shot('settings')
   const state = await f.api('GET', '/api/state'); check('the address of the account is only told to the settings', !JSON.stringify(state).includes(MAIL) && state.codex.account === 'in'); check('signing in took no place of a session', state.slots.used === 0)
   await f.until('its process to end', async () => !/app-server/.test(execFileSync('ps', ['-eo', 'args']).toString().split('\n').filter(l => l.includes(login.program)).join())); check('and its process is gone', true)
@@ -88,8 +97,9 @@ try {
   } await phone.close()
 
   // what must not be possible
-  const agent = await f.api('POST', '/api/agents', { name: 'Kim', cwd: f.work, backend: 'codex' }); check('an agent cannot be set to Codex', !('backend' in agent) && !JSON.stringify({ ...agent, cwd: '' }).includes('codex'), agent)
-  const set = await f.api('POST', '/api/setup/check', { agents: [{ name: 'Lea', backend: 'codex' }] }).then(() => '', e => e.message); check('nor by a setup', !!set, set)
+  const kim = await f.api('POST', '/api/agents', { name: 'Kim', cwd: f.work, allow: ['Bash(ls)'] }), ruled = await f.api('PUT', `/api/agents/${kim.id}`, { backend: 'codex' }).then(() => '', e => e.message); check('an agent with rules cannot be set to Codex, and nothing of it is kept', /Bash\(ls\)/.test(ruled) && kim.backend === '' && (await f.api('GET', '/api/agents')).find((a: any) => a.id === kim.id).backend === '', ruled)
+  const set = await f.api('POST', '/api/setup/check', { agents: [{ name: 'Kim', backend: 'codex' }] }).then(() => '', e => e.message); check('nor by a setup', /Bash\(ls\)/.test(set), set)
+  const pip = (await f.api('GET', '/api/agents?all=1')).find((a: any) => a.duty === 'setup'); check('what is built in stays on Claude', /built in/.test(await f.api('PUT', `/api/agents/${pip.id}`, { backend: 'codex' }).then(() => '', e => e.message)))
   check('a busy session keeps the login', /at work/.test(await (async () => { const x = await start('run: echo busy > busy.txt'); await f.until('a card', async () => x.w.view?.asks.length); const m = await f.api('POST', '/api/codex/signout').then(() => '', e => e.message); await f.api('POST', `/api/threads/${x.id}/stop`); return m })()))
   await p.getByRole('button', { name: 'Sign out' }).click(); await p.getByRole('dialog').getByRole('button', { name: 'Sign out' }).click(); await p.getByRole('button', { name: 'Sign in with ChatGPT' }).waitFor(); check('signing out', !existsSync(join(home, 'auth.json')))
   login.set('login', 'key'); const { writeFileSync } = await import('node:fs'); writeFileSync(join(home, 'auth.json'), '{}'); await p.getByRole('button', { name: 'Check again' }).click(); await p.getByText('An API key is not supported yet').waitFor(); await shot('key')

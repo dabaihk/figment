@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import * as L from 'lucide-react'
 import { api, attempt, useApi } from './store.ts'
-import { Button, confirm, useAppState } from './ui.tsx'
+import { Button, confirm, Switch, useAppState } from './ui.tsx'
 import { CopyButton } from './content.tsx'
 
 export type Program = 'claude' | 'codex'
@@ -39,10 +39,16 @@ export function CodexAccount({ quiet }: { quiet?: boolean }) {
     <p className="muted">{now.state === 'key' ? 'The Codex folder of Figment holds an API key, which is billed per token. Nothing starts with it. Sign out, and sign in with ChatGPT.' : 'With your ChatGPT account. Figment keeps this login apart from the one you use in Codex yourself, so it is needed once more here.'}</p>{now.failure && <p role="alert" style={{ color: 'var(--bad)' }}>{now.failure}</p>}</div></header>
     <footer>{now.state === 'key' ? <Button kind="main" busy={busy} onClick={() => act('signout', 'Signed out')}>Sign out</Button> : <Button kind="main" icon={L.LogIn} busy={busy} onClick={() => act('signin')}>Sign in with ChatGPT</Button>}<Button disabled={busy} onClick={() => act('check')}>Check again</Button></footer></section>
 }
+/** Once for each program: its plan has run out, until when, and what waits for it. */
+export function PlansOut() {
+  const s = useAppState(), [busy, setBusy] = useState(false)
+  return <>{s?.plans.map(p => <section key={p.backend} className="card pad row wrap" style={{ marginBottom: 14 }} aria-label={`The ${programName(p.backend)} plan has run out`}><L.Hourglass size={20} style={{ color: 'var(--warn)' }} /><div className="grow"><b>The {programName(p.backend)} plan has run out</b><p className="muted">Until {new Date(p.until).toLocaleString([], { weekday: 'short', hour: '2-digit', minute: '2-digit' })}. {p.tasks === 0 ? 'No task waits for it.' : p.tasks === 1 ? 'One task waits and goes on by itself.' : `${p.tasks} tasks wait and go on by themselves.`}</p></div>
+    <Button busy={busy} onClick={async () => { setBusy(true); await attempt(() => api('POST', `/api/plans/${p.backend}/try`), 'Trying'); setBusy(false) }}>Try now</Button></section>)}</>
+}
 /** Under the box where a message to Codex is written. */
 export const ModeHint = ({ mode }: { mode: string }) => <p className="mode-hint muted">{modeHint(mode)}</p>
 export function CodexSettings() {
-  const c = useAppState()?.codex; if (!c) return null
+  const s = useAppState(), c = s?.codex; if (!c) return null
   const { credits, full } = codexLimits(c.limits)
-  return <section className="sec" id="codex"><header><h2>Codex on this server</h2></header><CodexAccount />{credits && <p className="muted" style={{ marginTop: 8, fontSize: 13 }}>This account has bought credits ({credits}). {full ? 'The plan is used up, so Codex is using them now.' : 'Codex goes on with them once the plan is used up.'}</p>}</section>
+  return <section className="sec" id="codex"><header><h2>Codex on this server</h2></header><CodexAccount /><div className="card pad row" style={{ marginTop: 10 }}><span className="grow"><b>The crew may use ChatGPT credits</b><p className="muted" style={{ fontSize: 13 }}>Off, the crew waits once the plan is used up. Your own sessions are not held back.</p></span><Switch label="The crew may use ChatGPT credits" on={s.credits} onChange={v => void attempt(() => api('PUT', '/api/settings', { codex_credits: v }), 'Saved')} /></div><p className="muted" style={{ marginTop: 8, fontSize: 13 }}>Dollars of Codex are estimates from its tokens, at the <a href={s.prices.source} target="_blank" rel="noreferrer">API prices of OpenAI</a> of {s.prices.date}. A model without a price there counts as the dearest one.</p>{credits && <p className="muted" style={{ marginTop: 8, fontSize: 13 }}>This account has bought credits ({credits}). {full ? 'The plan is used up, so Codex is using them now.' : 'Codex goes on with them once the plan is used up.'}</p>}</section>
 }

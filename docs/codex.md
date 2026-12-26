@@ -2,7 +2,7 @@
 
 How `server/drivers/codex.ts` drives Codex, and what was measured on the way. Measured with codex-cli 0.177.3 on Linux, as root. `app-server` is marked experimental, so check this page again after an update of Codex. The driver warns in the log when another version is installed.
 
-State: the person can use it, with a ChatGPT login. There is no crew, no API key and no price yet.
+State: the person and the crew can use it, with a ChatGPT login. There is no API key yet.
 
 ## Process and home
 
@@ -42,7 +42,29 @@ One JSON object per line. Requests `{id,method,params}`, answers `{id,result}` o
 
 - Models and efforts come from `model/list` and are kept apart from Claude's. The server checks both against that list.
 - Limits have the name of their length: 10080 minutes is a week. With the plan used up, the session says until when, and says so if Codex goes on with bought credits.
-- Tokens stand where Claude sessions show dollars. Those that go in include the cached ones.
+- Tokens stand where Claude sessions show dollars. Those that go in include the cached ones. The dollars of a run of the crew are marked as an estimate.
+
+## The crew
+
+The captain chooses the program for each agent; Claude is the default. What is built in, such as the log keeper and the quartermaster, stays on Claude, and so does dictation.
+
+- **Rules and skills.** An agent with rules for what may go without asking, or with skills given to it or to the whole crew, cannot be saved or started on Codex. `skills/extraRoots/set`, `skills/list` and the input item `skill` were not tried, so nothing shows yet that an agent would see only its own.
+- **Tools.** They are fixed when a session starts. The record keeps their names, and a session without `finish_task` and `review_task` is not taken up for a task.
+- **Change of program.** The next task starts a new session, with the brief, the comments, the earlier runs, and what was done in the old session.
+- **Reviewer.** `approvalsReviewer` stays `user` for `auto` as well. `auto_review` was not tried.
+- **Hooks.** Standing orders hear `Stop`, `PostToolUse` and `PostToolUseFailure` from Codex, with `Bash` and `Patch` as tools.
+
+### Dollars
+
+Codex reports tokens only. `inputTokens` holds the cached ones, `outputTokens` the reasoning, and both together are `totalTokens`. `server/prices.ts` has the prices of OpenAI per model, with source and date; a model that is not there counts as the dearest one and is marked `guessed`. Requests over 272,000 tokens cost more where the page says so. Of the two prices for writing to the cache the lower one is taken, because Codex does not say which applies.
+
+**The tokens of a step come after its commands have ended.** So the budget of a run interrupts the turn one step late, and a command that runs long is not cut short by it. The same holds for the limits of the plan below.
+
+### When the plan runs out
+
+- Known from a window at 100 %, from `rateLimitReachedType` or `spendControlReached`, or from a turn refused with `usageLimitExceeded`. With several windows used up, the latest reset counts; without a time it is tried again after 30 minutes.
+- Codex would go on with bought credits. The crew stops at 100 % instead, unless "The crew may use ChatGPT credits" is on. A step under way may still end, and one more may begin. The captain's own sessions are not stopped.
+- "Try now" on the bridge forgets what was told before. What Codex tells next counts again.
 
 ## The record
 
@@ -106,4 +128,4 @@ The list is `server/private.ts`, for both programs. For Codex:
 
 ## Tests
 
-`test/codex.test.ts`, `codex-limits`, `codex-restart` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.
+`test/codex.test.ts`, `codex-limits`, `codex-restart`, `codexcrew` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.

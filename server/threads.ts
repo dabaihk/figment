@@ -8,6 +8,7 @@ import { dirname, join, sep } from 'node:path'
 import { config } from './config.ts'
 import { all, insert, one, run, setSetting, setting, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
+import { keyOf } from './plans.ts'
 import { projectOf } from './projects.ts'
 import { questionIn } from './question.ts'
 import { endAll, hasJobs, stillRunning } from './processes.ts'
@@ -30,14 +31,14 @@ export const MODES: Mode[] = ['default', 'acceptEdits', 'plan', 'auto', 'dontAsk
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
 
 /** The efforts a model knows. Those of Claude are fixed; other programs say it with their models, and nothing is known before the first list. */
-function checkChoice(backend: Backend, model: string, effort: string) {
+export function checkChoice(backend: Backend, model: string, effort: string) {
   if (backend === 'claude') { if (effort && !EFFORTS.includes(effort)) throw new Problem('Unknown effort level.'); return }
   const list = models(backend); if (!list.length) return
   const m = list.find(m => model ? m.value === model : m.isDefault)
   if (model && !m) throw new Problem(`${backend === 'codex' ? 'Codex' : backend} does not offer the model ${model}.`)
   if (effort && m && !m.supportedEffortLevels.includes(effort)) throw new Problem(`${m.displayName} does not know the effort "${effort}". It takes ${m.supportedEffortLevels.join(', ')}.`)
 }
-const knows = (backend: Backend, model: string, effort: string) => { try { checkChoice(backend, model, effort); return true } catch { return false } }
+export const knows = (backend: Backend, model: string, effort: string) => { try { checkChoice(backend, model, effort); return true } catch { return false } }
 
 export type StartOptions = {
   cwd: string; prompt: string; images?: string[]; title?: string; model?: string; effort?: string; mode?: Mode
@@ -81,8 +82,6 @@ export const pendingAsks = (): Ask[] => [...threads.values()].flatMap(t => t.pub
 
 /** What a driver says no to is meant for the person. */
 const refused = (e: Error): never => { throw e instanceof Problem ? e : new Problem(e.message, 409) }
-/** Models and limits belong to a program. Claude's have the plain name. */
-const own = (key: string, backend: Backend) => backend === 'claude' ? key : `${key}:${backend}`
 export class Thread extends EventEmitter {
   state: 'rest' | 'starting' | 'running' | 'waiting' | 'ready' = 'rest'
   items = new Items()
@@ -236,7 +235,7 @@ export class Thread extends EventEmitter {
     // These count whenever they come, also on its way out.
     if (e.type === 'hook') return this.hook(e.name, e.input)
     if (e.type === 'ask') return this.ask(e.question, e.answer)
-    if (e.type === 'models') return setSetting(own('models', this.backend), e.models)
+    if (e.type === 'models') return setSetting(keyOf('models', this.backend), e.models)
     if (e.type === 'native') { this.native = e.id; return this.save({ native_id: e.id }) }
     if (e.type === 'commands') { setSetting(`commands:${this.cwd}`, e.commands); this.emit('state'); return }
     if (this.session !== from) return // closed on purpose
@@ -255,7 +254,7 @@ export class Thread extends EventEmitter {
       case 'status': if (e.mode && e.mode !== this.mode) { this.mode = e.mode; this.save({ mode: this.mode }); this.emit('state') } this.retry = e.compacting ? 'Summarising earlier messages' : ''; this.emit('state'); return
       case 'retry': this.retry = `Waiting to retry (${e.attempt} of ${e.of})`; this.emit('state'); return
       case 'jobs': this.background = e.jobs; hasJobs(this.id, this.jobs()); this.emit('state'); return
-      case 'limit': { const key = own('limits', this.backend), l = setting<any>(key, {}); l[e.name] = { ...e.info, at: Date.now() }; setSetting(key, l); changed('account'); return }
+      case 'limit': { const key = keyOf('limits', this.backend), l = setting<any>(key, {}); l[e.name] = { ...e.info, at: Date.now() }; setSetting(key, l); changed('account'); return }
       case 'end': if (!leaving) this.release(e.failure)
     }
   }
@@ -265,6 +264,7 @@ export class Thread extends EventEmitter {
     const seen = this.items.list.slice(-3).some(i => i.text && error && i.text.includes(error.slice(0, 80)))
     if (failed && error && !this.interrupted && !seen) this.ops([['put', { id: e.id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }]])
     this.ops([['put', { id: `${e.id}:r`, kind: 'result', ts: Date.now(), meta: { cost, ms: e.ms, turns, ...(this.driver.can.cost ? {} : { tokens: { in: tokensIn, out: tokensOut } }) } }]])
+    insert('usage', { at: Date.now(), thread_id: this.id, run_id: one(`select id from runs where thread_id in (?, (select parent_id from threads where id=? and branch='side')) and status='running' order by id desc limit 1`, this.id, this.id)?.id, agent_id: this.agentId, backend: this.backend, model: e.model || this.model, tokens_in: tokensIn, cached: e.cached, tokens_out: tokensOut, cost, kind: e.billed ? 'billed' : 'estimate', guessed: e.guessed ?? false })
     run('update threads set cost=cost+?, active_at=?, unread=? where id=?', cost, Date.now(), this.viewers ? 0 : 1, this.id)
     if (leaving) return // cut off by the restart: the next start takes it up again
     const result: TurnResult = { ok: e.ok, text, error, cost, turns, tokensIn, tokensOut, background: this.background.length, interrupted: this.interrupted, reason: e.reason }
@@ -432,7 +432,6 @@ export function thread(id: string): Thread {
 }
 export async function startThread(o: StartOptions): Promise<Thread> {
   const backend = o.backend ?? 'claude'
-  if (backend !== 'claude' && o.agentId) throw new Problem('Agents work with Claude.')
   if (backend !== 'claude') checkChoice(backend, o.model ?? '', o.effort ?? '')
   const t = new Thread(o.id ?? randomUUID())
   Object.assign(t, { cwd: o.cwd, model: o.model ?? '', effort: o.effort ?? '', mode: o.mode ?? 'default', agentId: o.agentId, taskId: o.taskId, append: o.append, budget: o.budget, allow: o.allow ?? [], home: o.project ?? '', backend: o.backend ?? 'claude' })
@@ -486,7 +485,7 @@ export function listThreads(project?: string) {
   }
   return out.filter(t => !project || t.project === project).sort((a, b) => b.active - a.active)
 }
-export const models = (backend: Backend = 'claude') => setting<any[]>(own('models', backend), [])
+export const models = (backend: Backend = 'claude') => setting<any[]>(keyOf('models', backend), [])
 export const commands = (cwd: string) => setting<any[]>(`commands:${cwd}`, [])
 
 export function watchSessions() {

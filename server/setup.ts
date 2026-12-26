@@ -9,7 +9,7 @@ import { faces } from './faces.ts'
 import { nodeType } from './nodes.ts'
 import { own, projectById, setOwn } from './projects.ts'
 import { agents, callerOf, comment, dispatch, guard, saveAgent, toolsForAll } from './team.ts'
-import { EFFORTS, MODES, Problem, thread, type Thread } from './threads.ts'
+import { MODES, Problem, thread, type Thread } from './threads.ts'
 import { arm, saveTrigger, triggers } from './triggers.ts'
 import { saveWorkflow, workflows } from './workflows.ts'
 import { guide } from './guide.ts'
@@ -19,7 +19,7 @@ const text = (max: number) => z.string().max(max), money = z.number().min(0).max
 const AgentSpec = z.strictObject({
   name: text(60).trim().min(1).describe('Who it is. An agent of this name is changed, else a new one is made'), role: text(120).optional(), goal: text(1000).optional(), instructions: text(20_000).optional().describe('How it works, in every task'),
   reports_to: text(60).optional().describe('Name of its lead, or empty for the person'), review: z.enum(['human', 'lead', 'none']).optional().describe('Who checks its work'), surface: z.enum(['decisions', 'results']).optional(),
-  mode: z.enum(MODES as [string, ...string[]]).optional().describe('What it may do without asking. New agents: default'), model: text(80).optional(), effort: z.enum(['', ...EFFORTS]).optional(), context: z.enum(['fresh', 'continuous']).optional(), worktree: z.boolean().optional().describe('A git worktree of its own for each task'),
+  mode: z.enum(MODES as [string, ...string[]]).optional().describe('What it may do without asking. New agents: default'), backend: z.enum(['', 'claude', 'codex']).optional().describe('The program it works with. Empty is Claude. model and effort belong to it'), model: text(80).optional(), effort: text(20).optional(), context: z.enum(['fresh', 'continuous']).optional(), worktree: z.boolean().optional().describe('A git worktree of its own for each task'),
   run_budget: money.optional().describe('Dollars per run, 0 for no limit'), day_budget: money.optional().describe('Dollars per day, 0 for no limit'), timeout_min: z.number().int().min(0).max(1440).optional(), max_parallel: z.number().int().min(0).max(100).optional(),
   icon: text(30).optional(), color: z.number().int().min(0).max(7).optional(), face: text(60).optional(), enabled: z.boolean().optional(),
 })

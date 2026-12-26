@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { childEnv, config } from '../config.ts'
 import { launch } from '../processes.ts'
+import { dollars, isPriced } from '../prices.ts'
 import { PRIVATE } from '../private.ts'
 import { tool, type Tool } from '../tool.ts'
 import { VERSION, type ApprovalPolicy, type FileUpdateChange, type Model, type Opened, type RateLimits, type ThreadItem, type ThreadSettings, type ThreadTokenUsage, type TokenUsage, type Turn, type TurnError, type UserQuestion } from './codex-types/index.ts'
@@ -164,10 +165,11 @@ async function opened(server: Server, method: string, params: any, want: Limits)
 type Line = { turn: string; item: Item }
 const records = join(config.dataDir, 'codex'), recordOf = (id: string) => join(records, `${id}.jsonl`)
 const linesOf = (text: string) => text.split('\n').flatMap((l): Line[] => { try { const v = JSON.parse(l); return v.item ? [v] : [] } catch { return [] } })
-function begin(id: string, cwd: string, model: string, lines: Line[] = []) {
+function begin(id: string, cwd: string, model: string, tools: string[], lines: Line[] = []) {
   mkdirSync(records, { recursive: true, mode: 0o700 })
-  writeFileSync(recordOf(id), [{ cwd, model }, ...lines].map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 })
+  writeFileSync(recordOf(id), [{ cwd, model, tools }, ...lines].map(l => JSON.stringify(l) + '\n').join(''), { mode: 0o600 })
 }
+const toolsOf = (id: string): string[] => { try { const t = readFileSync(recordOf(id), 'utf8'); return JSON.parse(t.slice(0, t.indexOf('\n'))).tools ?? [] } catch { return [] } }
 const listed = new Map<string, SessionFile>()
 function sessions(): SessionFile[] {
   let names: string[] = []
@@ -232,6 +234,8 @@ class CodexSession implements Session {
   private unwritten: Message[] = []; private items = new Map<string, ThreadItem>()
   private total?: TokenUsage; private base?: TokenUsage; private context = { used: 0, max: 0 }
   private asks = new Map<string, AbortController>(); private calls = new Set<AbortController>()
+  /** Dollars of this turn, and of the turns before it since the program started. */
+  private cost = 0; private spent = 0; private over = false; private model = ''; private guessed = false
   private standard = { model: '', effort: '' }; private models: Model[] = []
   private full?: number; private bought = false; private retries = 0; private changing = 0; private settings?: ThreadSettings
 
@@ -258,11 +262,12 @@ class CodexSession implements Session {
     const common = { ...terms(s), developerInstructions: s.append || undefined }, resume = s.resume && !!s.native
     const o = resume
       ? await opened(this.server, 'thread/resume', { threadId: s.native, excludeTurns: true, ...common }, this.want)
-      : await opened(this.server, 'thread/start', { ...common, dynamicTools: [{ type: 'namespace', name: 'crew', description: 'Tools of Figment, the system you work in.', tools: this.tools.map(t => ({ type: 'function', name: t.name, description: t.description, inputSchema: schema(t) })) }] }, this.want)
+      : await opened(this.server, 'thread/start', { ...common, dynamicTools: [{ type: 'namespace', name: 'crew', description: 'Tools of Figment, the system you work in.', tools: this.tools.map(t => ({ type: 'function', name: t.name, description: t.description.replaceAll('AskUserQuestion', 'ask_question'), inputSchema: schema(t) })) }] }, this.want)
     this.thread = o.thread.id
     if (!resume) this.base = { inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 }
+    this.model = s.model || o.model
     this.standard = { model: s.model ? '' : o.model, effort: s.effort ? '' : o.reasoningEffort ?? '' }
-    if (!existsSync(recordOf(s.id))) begin(s.id, s.cwd, o.model)
+    if (!existsSync(recordOf(s.id))) begin(s.id, s.cwd, o.model, this.tools.map(t => t.name))
     if (s.effort) await this.server.ask('thread/settings/update', { threadId: this.thread, effort: s.effort })
     if (this.closed) return
     this.on({ type: 'native', id: this.thread }); this.on({ type: 'ready', max: this.context.max })
@@ -304,7 +309,7 @@ class CodexSession implements Session {
     if (p.effort !== undefined) patch.effort = p.effort || this.standard.effort || usual?.defaultReasoningEffort
     if (p.mode) { this.want = LIMITS[p.mode]; Object.assign(patch, this.want, { approvalsReviewer: 'user' }) }
     this.changing++
-    try { await this.server.ask('thread/settings/update', { threadId: this.thread, ...patch }) }
+    try { await this.server.ask('thread/settings/update', { threadId: this.thread, ...patch }); if (patch.model) this.model = String(patch.model) }
     // Whatever holds now, it is not known to be what was asked for.
     catch (e: any) { if (p.mode) this.fail(`Stopped: Codex did not change the mode (${e.message}).`); throw e } finally { this.changing-- }
     this.compare()
@@ -358,12 +363,17 @@ class CodexSession implements Session {
     if (this.retries) { this.retries = 0; this.on({ type: 'working', fresh: true }) }
     if (done && i.type === 'agentMessage') this.answer = i.text
     const item = show(i, turn, done)
+    if (done && item?.tool) this.on({ type: 'hook', name: item.tool.error ? 'PostToolUseFailure' : 'PostToolUse', input: { tool_name: item.tool.name, tool_input: item.tool.input } })
     if (item) { this.put(item); if (done) this.write(item, turn) } else if (done) this.on({ type: 'items', ops: [['del', `${turn}:${i.id}`]] })
   }
   /** The totals run over the whole thread. The first one after a resume may already hold the first step of this turn. */
   private count(u: ThreadTokenUsage, turn: string) {
     if (!this.base) { this.base = { ...u.total }; if (turn === this.turn) for (const k of Object.keys(u.last) as (keyof TokenUsage)[]) this.base[k] -= u.last[k] }
     if (turn === this.turn) this.steps++
+    const before = this.total ?? this.base, step = Object.fromEntries((Object.keys(u.total) as (keyof TokenUsage)[]).map(k => [k, Math.max(0, u.total[k] - before[k])])) as TokenUsage
+    if (step.totalTokens) { this.cost += dollars(this.model, step); this.guessed ||= !isPriced(this.model) }
+    // Codex knows no limit in dollars, so it is stopped at it from here.
+    if (this.s.budget && this.turn && !this.over && this.spent + this.cost >= this.s.budget) { this.over = true; void this.server.ask('turn/interrupt', { threadId: this.thread, turnId: this.turn }).catch(() => {}) }
     this.total = u.total; this.context = { used: u.last.totalTokens, max: u.modelContextWindow ?? this.context.max }
   }
   private limits(r: RateLimits) {
@@ -376,13 +386,15 @@ class CodexSession implements Session {
   private finish(t: Turn) {
     for (const a of [...this.asks.values(), ...this.calls]) a.abort()
     const now = this.total, base = this.base, used = (k: keyof TokenUsage) => now && base ? Math.max(0, now[k] - base[k]) : 0
-    const tokensIn = used('inputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', reason = reasonOf(t.error), until = reason === 'limit' && this.full ? ` The plan is used up until ${when(this.full)}.` : '', error = ok ? '' : (t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')) + until
+    const tokensIn = used('inputTokens'), cached = used('cachedInputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', reason = reasonOf(t.error), until = reason === 'limit' && this.full ? ` The plan is used up until ${when(this.full)}.` : '', cost = this.cost, guessed = this.guessed, error = ok ? '' : this.over && t.status === 'interrupted' ? `Reached maximum budget ($${this.s.budget})` : (t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')) + until
     if (now) this.base = now
+    this.spent += cost; this.cost = 0; this.over = this.guessed = false
     const id = `${t.id}:end`, ms = t.durationMs ?? 0
     if (t.status === 'failed') this.write({ id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }, t.id)
-    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost: 0, tokens: { in: tokensIn, out: tokensOut }, ms, turns: this.steps, context: this.context.used } }, t.id)
+    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost, tokens: { in: tokensIn, out: tokensOut }, ms, turns: this.steps, context: this.context.used } }, t.id)
     this.turn = ''; this.items.clear()
-    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost: 0, ms, turns: this.steps, tokensIn, tokensOut, reason })
+    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost, ms, turns: this.steps, tokensIn, cached, tokensOut, billed: false, guessed, model: this.model, reason })
+    this.on({ type: 'hook', name: 'Stop', input: {} })
   }
 
   // ---- what it asks
@@ -452,7 +464,7 @@ let there: { at: number; value: Promise<boolean> } | undefined
 export const isInstalled = () => { if (!there || Date.now() - there.at > HOUR / 6) there = { at: Date.now(), value: version().then(() => true, () => false) }; return there.value }
 export const codex: Driver = {
   name: 'codex',
-  can: { allow: false, steer: true, note: true, fork: true, rewind: false, stopJob: false, usage: true, plugins: false, hooks: false, commands: false, external: false, cost: false },
+  can: { allow: false, steer: true, note: true, fork: true, rewind: false, stopJob: false, usage: true, plugins: false, hooks: true, commands: false, external: false, cost: false },
   brings: ['.codex/config.toml', '.codex/hooks.json', '.codex/hooks', '.codex/rules'], climbs: true,
   async prepare() {
     mkdirSync(config.codexHome, { recursive: true, mode: 0o700 }); chmodSync(config.codexHome, 0o700)
@@ -475,10 +487,11 @@ export const codex: Driver = {
       await server.greet()
       const r = await opened(server, 'thread/fork', { threadId: o.native, excludeTurns: true, ...(turn ? { lastTurnId: turn } : {}), ...terms(o) }, LIMITS[o.mode])
       await server.ask('thread/name/set', { threadId: r.thread.id, name: o.title }).catch(() => {})
-      begin(child, o.cwd, r.model, kept)
+      begin(child, o.cwd, r.model, toolsOf(id), kept)
       return { id: child, native: r.thread.id }
     } finally { server.leave(2000); await server.ended }
   },
+  toolsOf,
   messageOf: item => item.replace(/:end:r$/, ':end'),
   async rename() { /* The name is kept by Figment. */ },
   async once() { return undefined },

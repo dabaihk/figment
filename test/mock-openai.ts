@@ -8,13 +8,25 @@ const call = (name: string, args: any, more: Out = {}): Out => ({ type: 'functio
 const say = (text: string): Out => ({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text }] })
 const textOf = (i: any) => (i.content ?? []).map((c: any) => c.text ?? '').join('\n')
 
+/** What the headers say about the plan of the account. */
+type Plan = { used: number; resetsAt: number; credits: boolean }
+/** A task that says `does [step, …]` in a line: ["run", cmd], ["outside", cmd], ["crew", tool, args], ["full", seconds] (the plan runs out) or ["credits", seconds] (it goes on with
+ *  bought ones, with a command). `later [step, …]` is for when it goes on after a stop. */
+const script = (prompt: string) => { const s = /Go on where you stopped/.test(prompt) && /^later (\[.*\])$/m.exec(prompt) || /^does (\[.*\])$/m.exec(prompt); return s ? JSON.parse(s[1]) as any[][] : /Then call review_task for (T-\d+)/.test(prompt) ? [['crew', 'review_task', { task: /Then call review_task for (T-\d+)/.exec(prompt)![1], verdict: 'accept', score: 80, reason: 'Checked by Codex.' }], ['crew', 'finish_task', { outcome: 'done', summary: 'Reviewed.' }]] : undefined }
 /** What the model does, by the words of the prompt: `run: cmd`, `outside: cmd`, `sneak: cmd` (without a reason), `patch: name` (adds a file), `change: name`
  *  (one that says PRIVATE-CONTENT), `remove: name`, `crew: tool {json}`. `edits: [["patch", "name"], …]` makes several at once. */
-function reply(input: any[]): Out[] {
+function reply(input: any[], plan: Plan): Out[] {
   let at = input.length - 1
   while (at > 0 && !(input[at].type === 'message' && input[at].role === 'user' && !/^<(environment_context|permissions|user_instructions)/.test(textOf(input[at])))) at--
   const prompt = textOf(input[at] ?? {}).trim(), after = input.slice(at + 1), results = after.filter(i => /_output$/.test(i.type)), last = results.at(-1)
   const given = (r: any) => typeof r?.output === 'string' ? r.output : (r?.output ?? []).map((o: any) => o.text ?? '').join('\n')
+  const steps = script(prompt), step = steps?.[results.length]
+  if (steps) {
+    if (!step) return [say('That is all.')]
+    if (step[0] === 'crew') return [call(step[1], step[2] ?? {}, { namespace: 'crew' })]
+    if (step[0] === 'full' || step[0] === 'credits') { Object.assign(plan, { used: 100, resetsAt: Math.floor(Date.now() / 1000) + step[1], credits: step[0] === 'credits' }); return step[0] === 'full' ? [] : [call('exec_command', { cmd: 'true' })] }
+    return [call('exec_command', { cmd: step[1], ...(step[0] === 'outside' ? { sandbox_permissions: 'require_escalated', justification: 'It has to leave the sandbox.' } : {}) })]
+  }
   if (last) return [say(`Result: ${given(last)}`)]
   const m = /(?:^|\n)(run|outside|sneak|patch|change|remove|edits|crew): ([\s\S]*)$/.exec(prompt)
   if (m?.[1] === 'run') return [call('exec_command', { cmd: m[2] })]
@@ -30,7 +42,7 @@ function reply(input: any[]): Out[] {
 
 export async function startOpenAI(port: number) {
   /** Every request, for a test to look at. */
-  const requests: any[] = []
+  const requests: any[] = [], plan: Plan = { used: 0, resetsAt: 0, credits: false }
   const server = createServer(async (q, r) => {
     let raw = ''; for await (const d of q) raw += d
     if (q.method !== 'POST' || !q.url!.endsWith('/responses')) { r.writeHead(404).end('{}'); return }
@@ -38,12 +50,15 @@ export async function startOpenAI(port: number) {
     requests.push(body)
     const now = textOf((body.input ?? []).filter((i: any) => i.type === 'message' && i.role === 'user').at(-1) ?? {})
     if (/reach the limit/.test(now)) { r.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: Math.floor(Date.now() / 1000) + 3600 } })); return }
-    r.writeHead(200, { 'content-type': 'text/event-stream' })
+    const outs = reply(body.input ?? [], plan), over = plan.resetsAt * 1000 <= Date.now()
+    const says: Record<string, string> = plan.resetsAt ? { 'x-codex-primary-used-percent': String(over ? 1 : plan.used), 'x-codex-primary-window-minutes': '300', 'x-codex-primary-reset-at': String(over ? Math.floor(Date.now() / 1000) + 18_000 : plan.resetsAt), 'x-codex-credits-has-credits': String(plan.credits), 'x-codex-credits-unlimited': 'false', 'x-codex-credits-balance': plan.credits ? '100' : '0' } : {}
+    if (!outs.length) { r.writeHead(429, { 'content-type': 'application/json', ...says }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: plan.resetsAt } })); return }
+    r.writeHead(200, { 'content-type': 'text/event-stream', ...says })
     const send = (type: string, v: any) => r.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...v })}\n\n`), id = `r${++n}`
     send('response.created', { response: { id } })
     // Slow enough to be steered or stopped.
     const slow = /slowly/.test(now), wait = (ms: number) => new Promise(d => setTimeout(d, ms))
-    for (const [output_index, out] of reply(body.input ?? []).entries()) {
+    for (const [output_index, out] of outs.entries()) {
       const item: Out = { id: `i${++n}`, ...out }
       if (item.type === 'message') {
         send('response.output_item.added', { output_index, item: { ...item, content: [] } })
@@ -55,5 +70,5 @@ export async function startOpenAI(port: number) {
     send('response.completed', { response: { id, usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 400 }, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 }, total_tokens: 1050 } } }); r.end()
   })
   await new Promise<void>(d => server.listen(port, '127.0.0.1', d))
-  return { requests, close: () => { server.closeAllConnections(); server.close() } }
+  return { requests, plan, close: () => { server.closeAllConnections(); server.close() } }
 }

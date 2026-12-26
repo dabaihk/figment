@@ -13,7 +13,9 @@ import { bus, changed, emit, isHushed } from './bus.ts'
 import { taskMoved } from './attention.ts'
 import { allowed } from './files.ts'
 import { stillRunning } from './processes.ts'
-import { capacity, extensions, externalOf, hasRoom, Problem, startThread, thread, MODES, EFFORTS, type Thread, type TurnResult } from './threads.ts'
+import { outUntil, ranOut, tryAgain, usesCredits } from './plans.ts'
+import type { Backend } from './drivers/index.ts'
+import { capacity, checkChoice, extensions, knows, models, externalOf, hasRoom, Problem, startThread, thread, MODES, type Thread, type TurnResult } from './threads.ts'
 
 export const STATUSES = ['inbox', 'ready', 'running', 'blocked', 'review', 'done', 'canceled'] as const
 type Status = (typeof STATUSES)[number]
@@ -27,19 +29,47 @@ export const toolsFor: ((t: Thread) => any[])[] = []
 export const toolsForAll: ((t: Thread) => any[])[] = []
 /** What other modules add to the assignment of a task when it starts. */
 export const briefings: ((t: any, a: any) => string)[] = []
-const RANK: Record<string, number> = { plan: 0, dontAsk: 0, default: 1, acceptEdits: 2, auto: 3 }
-type Rights = { mode: string; allow: string[] }
+/** In its sandbox Codex runs commands unasked where Claude asks for them or, with dontAsk, refuses them. */
+const RANK: Record<Backend, Record<string, number>> = { claude: { plan: 0, dontAsk: 0, default: 1, acceptEdits: 2, auto: 3 }, codex: { plan: 0, default: 1, dontAsk: 2.5, acceptEdits: 2.5, auto: 2.5 } }
+export type Rights = { mode: string; allow: string[]; /** The program the mode is meant for. Empty is Claude. */ backend?: string }
+export const programOf = (a: { backend?: string }): Backend => a.backend === 'codex' ? 'codex' : 'claude'
+export const PROGRAM: Record<Backend, string> = { claude: 'Claude', codex: 'Codex' }
+const rank = (r: Rights) => RANK[programOf(r)][r.mode]
 /** May `a` do things without asking that `b` may not? Then work `b` hands to `a` must not use those rights unseen. */
-export const outranks = (a: Rights, b: Rights) => RANK[a.mode] > RANK[b.mode] || a.allow.some(r => !b.allow.includes(r))
-/** The rights both have. */
-export const lesser = (a: Rights, b: Rights): Rights => ({ mode: RANK[a.mode] > RANK[b.mode] ? b.mode : a.mode, allow: a.allow.filter(r => b.allow.includes(r)) })
-const AGENT_FIELDS = ['name', 'role', 'duty', 'goal', 'instructions', 'icon', 'color', 'face', 'cwd', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
+export const outranks = (a: Rights, b: Rights) => rank(a) > rank(b) || a.allow.some(r => !b.allow.includes(r))
+/** The rights both have, as a mode of the program of `a`. */
+export const lesser = (a: Rights, b: Rights): Rights => ({
+  mode: rank(a) <= rank(b) ? a.mode : programOf(a) === programOf(b) ? b.mode : ['acceptEdits', 'default', 'plan'].find(mode => rank({ ...a, mode }) <= rank(b))!, allow: a.allow.filter(r => b.allow.includes(r)), backend: a.backend,
+})
+const AGENT_FIELDS = ['name', 'role', 'duty', 'goal', 'instructions', 'icon', 'color', 'face', 'cwd', 'backend', 'model', 'effort', 'mode', 'reports_to', 'review', 'surface', 'max_parallel', 'run_budget', 'day_budget', 'timeout_min', 'context', 'worktree', 'allow', 'enabled', 'archived']
 const pick = (o: any, keys: string[]) => Object.fromEntries(keys.filter(k => o[k] !== undefined).map(k => [k, o[k]]))
 /** The crew of a project. What is built in, such as the log keeper, is not one of them; `everyone` has both. */
 export const agents = (project: string) => everyone(project).filter(a => !a.duty)
 export const everyone = (project: string) => all('select * from agents where project=? and archived=0 order by created_at', project).map(agentOut)
 const agentOut = (a: any) => ({ ...a, allow: JSON.parse(a.allow), enabled: !!a.enabled, worktree: !!a.worktree })
 export const agentById = (id: string) => { const a = one('select * from agents where id=?', id); if (!a) throw new Problem('That agent does not exist.', 404); return agentOut(a) }
+/** What an agent has that Codex cannot keep to. Dropped unseen, it would work with other rights than its page says. */
+function unfit(a: { name: string; id?: string; allow: string[] }, project: string) {
+  if (a.allow.length) throw new Problem(`${a.name} cannot work with Codex, which cannot keep to its rules for what may go without asking: ${a.allow.join(', ')}. Take them out first, or stay with Claude.`)
+  const skills = all(`select distinct skill from grants where project=? and agent_id in ('', ?)`, project, a.id ?? '').map(g => g.skill)
+  if (skills.length) throw new Problem(`${a.name} cannot work with Codex, which cannot be held to the skills it was given: ${skills.join(', ')}. Take them away first, or stay with Claude.`)
+}
+/** The program of an agent, and the model and effort that go with it. Those of the other program mean nothing there. */
+function settleProgram(p: any, before: any) {
+  if (p.backend !== undefined) { if (!['', 'claude', 'codex'].includes(p.backend)) throw new Problem('Unknown program. It is claude or codex.'); if (p.backend === 'claude') p.backend = '' }
+  const to = programOf({ backend: p.backend ?? before?.backend }), moved = !!before && to !== programOf(before)
+  if (to === 'codex' && (p.duty || before?.duty)) throw new Problem('What is built in works with Claude.')
+  const fits = (model: string, effort: string) => to === 'codex' ? models('codex').length > 0 && knows('codex', model, effort) : (!model || model.startsWith('claude-') || models().some(m => m.value === model)) && knows('claude', model, effort)
+  if (moved) {
+    const model = p.model ?? before.model, effort = p.effort ?? before.effort
+    p.model = fits(model, '') ? model : ''; p.effort = fits(p.model, effort) ? effort : ''
+  } else if (p.model !== undefined || p.effort !== undefined) {
+    // Another model may not know the effort that went with the last one.
+    if (to === 'codex' && before && p.effort === undefined && !knows(to, p.model, before.effort)) p.effort = ''
+    checkChoice(to, p.model ?? before?.model ?? '', p.effort ?? before?.effort ?? '')
+  }
+  return { to, moved }
+}
 /** Comments, reviews, hand-offs and filters keep an agent by name, so a new name goes into them too. */
 export function carryName(from: string, to: string, project: string) {
   if (['you', 'a session', 'figment', 'lonevoyager'].includes(from) || one('select 1 from agents where name=? and archived=0 and project=?', from, project)) return
@@ -53,7 +83,8 @@ export function saveAgent(id: string | undefined, body: any, project = HOME) {
   if (before) project = before.project
   if (!id || p.name !== undefined) { if (!String(p.name ?? '').trim()) throw new Problem('Give the agent a name.') }
   if (p.mode && !MODES.includes(p.mode)) throw new Problem('Unknown permission mode.')
-  if (p.effort && !EFFORTS.includes(p.effort)) throw new Problem('Unknown effort level.')
+  const { to, moved: changedProgram } = settleProgram(p, before)
+  if (to === 'codex') unfit({ id, name: p.name ?? before?.name, allow: p.allow ?? before?.allow ?? [] }, project)
   if (p.review && !['human', 'lead', 'none'].includes(p.review)) throw new Problem('Unknown review setting.')
   if (p.surface && !['decisions', 'results'].includes(p.surface)) throw new Problem('Unknown setting for what reaches you.')
   if (p.face !== undefined) p.face = String(p.face).slice(0, 60)
@@ -68,7 +99,7 @@ export function saveAgent(id: string | undefined, body: any, project = HOME) {
   if (p.reports_to) { for (let up = p.reports_to, n = 0; up; up = one('select reports_to from agents where id=?', up)?.reports_to) if (up === id || ++n > 20) throw new Problem('An agent cannot report to itself, directly or through others.') }
   if (p.reports_to === '') p.reports_to = null
   const now = Date.now()
-  if (id && before) { update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name, project) }
+  if (id && before) { update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name, project); if (changedProgram) goAgain(`agent_id='${before.id}'`) }
   else { id = randomUUID().slice(0, 8); insert('agents', { id, project, max_parallel: 0, ...p, created_at: now, updated_at: now }) }
   changed('agents'); if (!isHushed()) void dispatch()
   return agentById(id)
@@ -91,7 +122,7 @@ const sessionsOf = (id: number) => all(`select h.id, h.title, h.branch, h.parent
   (select group_concat(distinct r.task_id) from runs r where r.thread_id=h.id and r.task_id<>?) others from threads h where h.id in (select thread_id from runs where task_id=?) or (h.task_id=? and h.branch<>'') order by h.created_at`, id, id, id, id).map(h => ({ ...h, others: h.others ? String(h.others).split(',').map(Number).sort((a, b) => a - b) : [] }))
 export function taskPage(id: number) {
   const t = taskById(id)
-  return { ...t, sessionList: sessionsOf(id), runList: all('select * from runs where task_id=? order by id desc', id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all('select id,title,kind,created_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
+  return { ...t, sessionList: sessionsOf(id), runList: all(`select *, exists(select 1 from usage u where u.run_id=runs.id and u.kind='estimate') estimate, exists(select 1 from usage u where u.run_id=runs.id and u.guessed=1) guessed from runs where task_id=? order by id desc`, id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all('select id,title,kind,created_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
 }
 const ours = (a: any, project: string) => { if (a.project !== project) throw new Problem(`${a.name} belongs to another project.`) }
 export function createTask(body: any, by = 'you', extra: Record<string, any> = {}) {
@@ -117,6 +148,7 @@ export function updateTask(id: number, body: any, by = 'you') {
   if (p.agent_id) ours(agentById(p.agent_id), old.project)
   if (p.cwd) p.cwd = folder(p.cwd)
   if (p.session !== undefined) p.session = p.session === 'continue' ? 'continue' : ''
+  if (p.agent_id && p.agent_id !== old.agent_id && old.status === 'ready' && one('select outcome from runs where id=?', old.last_run)?.outcome === 'waiting') p.not_before ??= 0
   if (p.status !== undefined && !STATUSES.includes(p.status)) throw new Problem('Unknown status.')
   if (p.status === 'running' && old.status !== 'running') p.status = 'ready' // the dispatcher starts it
   if (p.status === 'ready' && !(p.agent_id ?? old.agent_id)) throw new Problem('Assign an agent first, then the task can start.')
@@ -189,12 +221,15 @@ function standing(a: any) {
 - If only the person can do something, such as run a command you were refused, sign in or grant access, call ask_for_help and go on when it is done. Do not give up on the task for it, and do not look for a way round the refusal.
 - Other sessions may work in the same folder at the same time, also some that started after you. Change only what your task needs. Never stash, reset, switch branches or discard changes that are not yours, and when you commit, name your own files.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
-  ].filter(Boolean).join('\n\n')
+    programOf(a) === 'codex' && `## Your sandbox\nYou work in a sandbox. ${a.mode === 'plan' ? 'You can read, but not change anything.' : 'You can write in the folder of your task and in temporary folders.'} There is no network, not even to 127.0.0.1. So npm install, or a test that opens a port, fails in it.${['plan', 'dontAsk'].includes(a.mode) ? ' You cannot ask to leave the sandbox: hand in what needs it as blocked, and say what is missing.' : ' For such a command ask to leave the sandbox and say why. The person answers, which may take a while, so put into one command what belongs together.'}`,
+  ].filter(Boolean).join('\n\n').replaceAll('AskUserQuestion', programOf(a) === 'codex' ? 'ask_question' : 'AskUserQuestion')
 }
-function assignment(t: any, a: any, cwd: string) {
+/** `left`: the session it would have gone on in, if that did not belong to another program. */
+function assignment(t: any, a: any, cwd: string, left?: string) {
+  const before = left ? all(`select r.task_id, r.summary, t.title from runs r join tasks t on t.id=r.task_id where r.thread_id=? and r.task_id<>? and r.summary<>'' order by r.id desc limit 5`, left, t.id).reverse() : []
   const beside = [...live.values()].filter(l => l.thread.cwd === cwd)
   const talk = all('select author, body from comments where task_id=? order by id desc limit 12', t.id).reverse()
-  const past = all('select summary, outcome, verdict, note from runs where task_id=? and ended_at is not null order by id desc limit 3', t.id).reverse(), handed = past.at(-1)?.outcome === 'handover' ? past.pop() : undefined
+  const past = all('select summary, outcome, verdict, note from runs where task_id=? and ended_at is not null and outcome<>\'waiting\' order by id desc limit 3', t.id).reverse(), handed = past.at(-1)?.outcome === 'handover' ? past.pop() : undefined
   return [
     `# ${tag(t.id)}: ${t.title}`, t.brief, t.acceptance && `## Done when\n${t.acceptance}`,
     t.loop_max > 0 && `## This task runs in rounds\nThis is round ${t.iteration + 1} of at most ${t.loop_max}.${t.loop_until ? ` Stop when: ${t.loop_until}` : ''}\nIf the stop condition is not met at the end of this round, call finish_task with outcome "again". Otherwise use "done".`,
@@ -202,6 +237,7 @@ function assignment(t: any, a: any, cwd: string) {
     ...briefings.map(f => f(t, a)),
     beside.length > 0 && `## Under way in the same folder\n${beside.map(l => `- ${tag(l.taskId)} ${taskById(l.taskId).title} (${l.agent.id === a.id ? 'another session of yours' : l.agent.name})`).join('\n')}\nTheir changes appear while you work. Leave them alone, and read a file again right before you change it.`,
     handed && `## Handed over from your last session\nThis task is under way. You went on in this new session, which knows nothing of the last one but this:\n\n${handed.summary}`,
+    left && `## A new session\nYour earlier session cannot go on here, so this one starts with only what is written here. Check what is already done before you go on.${before.length ? `\nWhat was done in it before this task:\n${before.map(r => `- ${tag(r.task_id)} ${r.title}: ${r.summary.slice(0, 700)}`).join('\n')}` : ''}`,
     past.length && `## Earlier runs of this task\n${past.map((r, i) => `${i + 1}. ${r.outcome ?? 'ended'}${r.verdict ? `, ${r.verdict}` : ''}: ${r.summary.slice(0, 700)}${r.note ? `\n   Reviewer: ${r.note}` : ''}`).join('\n')}`,
     talk.length && `## Comments\n${talk.map(c => `- ${c.author === 'you' ? 'The person' : c.author}: ${c.body}`).join('\n')}`,
   ].filter(Boolean).join('\n\n')
@@ -224,7 +260,7 @@ export const automaticToday = () => { const d = new Date(); d.setHours(0, 0, 0, 
 export const overLimit = (held = 0) => dayLimit() > 0 && automaticToday() + held >= dayLimit()
 
 // ---------------------------------------------------------------- dispatcher
-type Live = { since: number; runId: number; taskId: number; agent: any; thread: Thread; finish?: { outcome: string; summary: string; choice?: string }; made: number; said: number; timer?: NodeJS.Timeout; off: () => void }
+type Live = { since: number; runId: number; taskId: number; agent: any; thread: Thread; /** Stopped because the plan ran out. */ out?: boolean; finish?: { outcome: string; summary: string; choice?: string }; made: number; said: number; timer?: NodeJS.Timeout; off: () => void }
 const live = new Map<number, Live>()
 export const liveRuns = () => [...live.values()].map(l => ({ run: l.runId, task: l.taskId, agent: l.agent.id, thread: l.thread.id, since: l.since }))
 /** What a run costs is known when it ends. Until then its budget counts as spent, so runs side by side cannot pass a limit together. */
@@ -249,6 +285,7 @@ async function round() {
     if ([...live.values()].some(l => l.taskId === t.id)) continue
     const mine = [...live.values()].filter(l => l.agent.id === a?.id)
     if (!a || mine.length >= atOnce(a)) continue
+    if (outUntil(programOf(a))) continue
     if (a.day_budget > 0 && spentToday(a.id) + held(mine) >= a.day_budget) continue
     if (t.depends.length && one<{ n: number }>(`select count(*) n from tasks where id in (${t.depends.map(Number).join(',')}) and status not in ('done','canceled')`)!.n) continue
     await begin(t, agentOut(a))
@@ -268,18 +305,23 @@ async function workdir(t: any, a: any) {
 /** A follow-up goes on in the conversation the work was done in, unless something else is under way there. */
 const atRest = (id: string) => { try { return !externalOf(id) && ['ready', 'rest'].includes(thread(id).state) && ![...live.values()].some(l => l.thread.id === id) } catch { return false } }
 const CUT_OFF = ' restarted during this run.'
-/** The sessions that handed over to the next one, since the task last started anew. Together they are one run where money is concerned. */
-const chain = (id: number) => all(`select cost from runs where task_id=? and outcome='handover' and id>coalesce((select max(id) from runs where task_id=? and ended_at is not null and outcome<>'handover'),0)`, id, id)
+/** The sessions that handed over to the next one, since the task last started anew. Together they are one run where money is concerned. So is one that waited for a plan. */
+const chain = (id: number) => all(`select cost, outcome from runs where task_id=? and outcome in ('handover','waiting') and id>coalesce((select max(id) from runs where task_id=? and ended_at is not null and outcome not in ('handover','waiting')),0)`, id, id)
 const costOf = (runs: { cost?: number }[]) => runs.reduce((n, r) => n + (r.cost ?? 0), 0)
+/** Whether a task can go on in a session: it keeps its program for life, and with Codex its tools as well. */
+const goesOn = (id: string, to: Backend) => { try { const th = thread(id), has = th.driver.toolsOf?.(id); return th.backend === to && (!has || ['finish_task', 'review_task'].every(n => has.includes(n))) } catch { return false } }
 async function begin(t: any, a: any) {
+  const own = a, program = programOf(a)
   // Asked for by somebody with fewer rights: it runs with theirs.
   if (t.cap) a = { ...a, ...lesser(a, JSON.parse(t.cap)), context: 'fresh' }
-  const runId = insert('runs', { task_id: t.id, agent_id: a.id, reason: t.created_by, started_at: Date.now() })
+  const runId = insert('runs', { task_id: t.id, agent_id: a.id, backend: program, reason: t.created_by, started_at: Date.now() })
   setStatus(t.id, 'running')
   try {
+    if (program === 'codex') unfit(own, a.project)
     const cwd = await workdir(t, a)
     const last = one('select thread_id, agent_id, outcome, verdict, error from runs where task_id=? and thread_id is not null order by id desc limit 1', t.id)
-    const back = last?.outcome === 'handover' ? undefined : last && (last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0) || (t.session === 'continue' && last.agent_id === a.id && atRest(last.thread_id))) ? last.thread_id : !last && t.resume && atRest(t.resume) ? t.resume : a.context === 'continuous' && !last ? a.thread_id : undefined
+    const wanted = last?.outcome === 'handover' ? undefined : last && ((last.outcome === 'waiting' && last.agent_id === a.id) || last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0) || (t.session === 'continue' && last.agent_id === a.id && atRest(last.thread_id))) ? last.thread_id : !last && t.resume && atRest(t.resume) ? t.resume : a.context === 'continuous' && !last ? a.thread_id : undefined
+    const back = wanted && goesOn(wanted, program) ? wanted : undefined, left = back ? undefined : wanted
     const props = { project: t.project, agentId: a.id, taskId: t.id, append: standing(a), budget: a.run_budget ? Math.max(0.01, a.run_budget - costOf(chain(t.id))) : undefined, allow: a.allow }
     let th: Thread | undefined
     if (back) {
@@ -288,7 +330,7 @@ async function begin(t: any, a: any) {
         await th.send(assignment(t, a, cwd)); run('update threads set task_id=? where id=?', t.id, th.id)
       } catch { th = undefined }
     }
-    th ??= await startThread({ cwd, prompt: assignment(t, a, cwd), title: `${tag(t.id)} ${t.title}${t.sessions ? ` (${t.sessions + 1})` : ''}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
+    th ??= await startThread({ backend: program, cwd, prompt: assignment(t, a, cwd, left), title: `${tag(t.id)} ${t.title}${t.sessions ? ` (${t.sessions + 1})` : ''}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
     update('runs', 'id', runId, { thread_id: th.id }); update('agents', 'id', a.id, { thread_id: th.id })
     const onTurn = (r: TurnResult) => ended(l, r)
     const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, said: 0, off: () => th!.off('turn', onTurn) }
@@ -302,7 +344,7 @@ async function begin(t: any, a: any) {
         clearInterval(l.timer); l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop()
       }, 1000)
     }
-    live.set(runId, l)
+    live.set(runId, l); brake()
     emit('run.started', `${a.name} started ${tag(t.id)} ${t.title}`, { ...facts(t), run: runId, thread: th.id }, a.id)
     changed('runs')
   } catch (e: any) {
@@ -319,12 +361,14 @@ function ended(l: Live, r: TurnResult) {
   if (r.ok && !l.finish && r.background > 0) return
   live.delete(l.runId); clearInterval(l.timer); l.off()
   const t = taskById(l.taskId), a = agentById(l.agent.id)
+  const waited = !l.finish && !r.ok && (l.out || r.reason === 'limit')
   if (l.finish?.choice) update('runs', 'id', l.runId, { choice: l.finish.choice })
   const outcome = l.finish?.outcome ?? (r.ok ? 'done' : r.interrupted ? 'stopped' : 'failed')
   const summary = l.finish?.summary ?? r.text.slice(0, 4000)
   update('runs', 'id', l.runId, { status: outcome === 'failed' ? 'failed' : outcome === 'stopped' ? 'stopped' : 'succeeded', ended_at: Date.now(), outcome, summary, error: r.ok ? '' : r.error })
   // Let the final words reach the transcript, then free the slot.
   setTimeout(() => { if (l.thread.state === 'ready' && ![...live.values()].some(x => x.thread === l.thread)) void l.thread.close(); void dispatch() }, 1500)
+  if (waited) return waits(l, t, a, r)
   // Only the last run moves the task; an earlier one may end late. What the last run hands in counts even if the task was marked as blocked meanwhile.
   if (outcome === 'handover') {
     if (t.last_run === l.runId && t.status === 'running') {
@@ -355,6 +399,32 @@ function ended(l: Live, r: TurnResult) {
   emit(failed ? 'run.failed' : 'run.finished', `${a.name} ${failed ? 'failed' : outcome === 'stopped' ? 'was stopped on' : outcome === 'blocked' ? 'is blocked on' : 'finished'} ${tag(t.id)} ${t.title}`, { ...facts(taskById(t.id)), run: l.runId, thread: l.thread.id, outcome, summary: summary.slice(0, 1500), cost: one('select cost from runs where id=?', l.runId)?.cost }, a.id)
   changed('runs', 'tasks')
 }
+/** The plan ran out under it. That is nobody's failure: the task goes on in the same session once there is a new one. */
+function waits(l: Live, t: any, a: any, r: TurnResult) {
+  const b = l.thread.backend, until = r.reason === 'limit' ? ranOut(b) : outUntil(b) || Date.now(), at = new Date(until).toLocaleString('en-GB', { timeZone: config.timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  update('runs', 'id', l.runId, { status: 'stopped', outcome: 'waiting', summary: '', error: '' })
+  if (t.last_run === l.runId && t.status === 'running') {
+    comment(t.id, 'figment', `The ${PROGRAM[b]} plan ran out during this run, so the task waited for it, until ${at} at the latest. Go on where you stopped, and check first what is already done.`)
+    update('tasks', 'id', t.id, { status: 'ready', not_before: until, updated_at: Date.now() })
+    if (until - Date.now() < 2 ** 31) setTimeout(() => void dispatch(), Math.max(0, until - Date.now()) + 50).unref()
+  }
+  emit('run.waiting', `${tag(t.id)} ${t.title} waits for the ${PROGRAM[b]} plan`, { ...facts(taskById(t.id)), run: l.runId, thread: l.thread.id, until }, a.id)
+  changed('runs', 'tasks')
+}
+/** Codex goes on with bought credits once a plan is used up. The crew does not, unless the captain said so. One that waits for the captain is stopped when it goes on. */
+function brake() {
+  if (![...live.values()].some(l => l.thread.backend === 'codex') || !outUntil('codex')) return
+  for (const l of live.values()) if (l.thread.backend === 'codex' && l.thread.state === 'running' && !l.finish && !l.out) { l.out = true; void l.thread.stop() }
+}
+/** Tasks that wait for a plan may start at once. The dispatcher still looks at the plan. */
+function goAgain(where: string) { run(`update tasks set not_before=0 where status='ready' and ${where} and (select outcome from runs r where r.task_id=tasks.id order by r.id desc limit 1)='waiting'`) }
+const ON: Record<Backend, string> = { claude: `backend<>'codex'`, codex: `backend='codex'` }
+export function tryPlan(b: Backend) { tryAgain(b); goAgain(`agent_id in (select id from agents where ${ON[b]})`); changed('tasks'); void dispatch() }
+/** The programs whose plan has run out, for a crew that uses them. */
+export const plansOut = (project: string) => (['claude', 'codex'] as const).flatMap(b => {
+  const until = outUntil(b); if (!until || !one(`select 1 from agents where project=? and archived=0 and enabled=1 and ${ON[b]}`, project)) return []
+  return [{ backend: b, until, credits: b === 'codex' && usesCredits(), tasks: one<{ n: number }>(`select count(*) n from tasks where project=? and status='ready' and agent_id in (select id from agents where archived=0 and enabled=1 and ${ON[b]})`, project)!.n }]
+})
 /** A lead that finished without a verdict leaves the decision to the person. */
 function handBack(t: any) { const s = t.subject_id && tasks('t.id=?', t.subject_id)[0]; if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
 async function stopRun(runId: number, _to: string) {
@@ -381,7 +451,7 @@ const runOf = (t: Thread) => [...live.values()].find(l => l.thread.id === t.id)
 /** Who uses a tool, and how many automatic steps away from a person what follows from it is. */
 export function callerOf(t: Thread) {
   const l = runOf(t), a = t.agentId ? one('select name from agents where id=?', t.agentId) : undefined
-  return { id: t.agentId ?? null, name: (a?.name ?? 'a session') as string, task: l?.taskId ?? null, depth: l ? taskById(l.taskId).depth + 1 : (t.chain ?? -1) + 1, mode: t.mode, allow: t.allow, count: () => l ? ++l.said : ++t.made }
+  return { id: t.agentId ?? null, name: (a?.name ?? 'a session') as string, task: l?.taskId ?? null, depth: l ? taskById(l.taskId).depth + 1 : (t.chain ?? -1) + 1, mode: t.mode, allow: t.allow, backend: t.backend, count: () => l ? ++l.said : ++t.made }
 }
 const HANDOVERS = 10
 /** Ends the session of a task, but not the task: it goes on in a new one that knows only `text`. */
@@ -389,7 +459,7 @@ export function handOver(t: Thread, text: string) {
   const l = runOf(t)
   if (!l || l.finish) throw new Problem('No task is under way here.')
   if (text.trim().length < 40) throw new Problem('The next session knows nothing of this one. Write down what is done, what is left and where things are.')
-  if (chain(l.taskId).length >= HANDOVERS) throw new Problem(`This task already went through ${HANDOVERS} handovers. Finish it here, or hand it in as blocked.`)
+  if (chain(l.taskId).filter(r => r.outcome === 'handover').length >= HANDOVERS) throw new Problem(`This task already went through ${HANDOVERS} handovers. Finish it here, or hand it in as blocked.`)
   l.finish = { outcome: 'handover', summary: text.trim().slice(0, 12_000) }
 }
 /** Reaches an agent in the middle of its work. False if it is not at work, or already handing in. */
@@ -497,6 +567,6 @@ export function startTeam() {
     }
   }
   setInterval(() => void dispatch(), 15_000).unref()
-  bus.on('changed', (w: string[]) => { if (w.includes('threads') && !busy) void dispatch() })
+  bus.on('changed', (w: string[]) => { if (w.includes('threads') || w.includes('account') || w.includes('settings')) brake(); if (w.includes('threads') && !busy) void dispatch() })
   void dispatch()
 }
