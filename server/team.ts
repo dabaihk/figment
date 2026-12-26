@@ -77,18 +77,21 @@ const folder = (p: string) => { const real = allowed(p); if (!existsSync(real)) 
 const spentToday = (agent: string) => { const d = new Date(); d.setHours(0, 0, 0, 0); return one<{ c: number }>('select coalesce(sum(cost),0) c from runs where agent_id=? and started_at>=?', agent, d.getTime())!.c }
 
 // ---------------------------------------------------------------- tasks
-const TASK_FIELDS = ['title', 'brief', 'acceptance', 'status', 'priority', 'agent_id', 'cwd', 'parent_id', 'depends', 'labels', 'loop_max', 'loop_delay', 'loop_until', 'not_before', 'position']
+const TASK_FIELDS = ['title', 'brief', 'acceptance', 'status', 'priority', 'agent_id', 'cwd', 'parent_id', 'depends', 'labels', 'loop_max', 'loop_delay', 'loop_until', 'session', 'not_before', 'position']
 const taskOut = (t: any) => ({ ...t, depends: JSON.parse(t.depends), labels: JSON.parse(t.labels), choices: JSON.parse(t.choices) })
 export function tasks(where = '1=1', ...a: any[]) {
   return all(`select t.*, (select count(*) from runs r where r.task_id=t.id) runs, (select r.id from runs r where r.task_id=t.id order by r.id desc limit 1) last_run,
     (select r.thread_id from runs r where r.task_id=t.id and r.thread_id is not null order by r.id desc limit 1) thread_id, (select r.summary from runs r where r.task_id=t.id order by r.id desc limit 1) summary,
-    (select coalesce(sum(r.cost),0) from runs r where r.task_id=t.id) cost, (select count(*) from comments c where c.task_id=t.id) comments, (select count(*) from reports p where p.task_id=t.id) reports
+    (select coalesce(sum(r.cost),0) from runs r where r.task_id=t.id) cost, (select count(*) from comments c where c.task_id=t.id) comments, (select count(distinct r.thread_id) from runs r where r.task_id=t.id) sessions, (select count(*) from reports p where p.task_id=t.id) reports
     from tasks t where ${where} order by t.priority, t.position, t.id`, ...a).map(taskOut)
 }
 export const taskById = (id: number) => { const t = tasks('t.id=?', id)[0]; if (!t) throw new Problem('That task does not exist.', 404); return t }
+/** The sessions a task was done in, oldest first, each with the side chats that split off from it. One that goes on over several tasks names the others. */
+const sessionsOf = (id: number) => all(`select h.id, h.title, h.branch, h.parent_id, h.merged_at, h.created_at, h.active_at, (select count(*) from runs r where r.thread_id=h.id and r.task_id=?) runs,
+  (select group_concat(distinct r.task_id) from runs r where r.thread_id=h.id and r.task_id<>?) others from threads h where h.id in (select thread_id from runs where task_id=?) or (h.task_id=? and h.branch<>'') order by h.created_at`, id, id, id, id).map(h => ({ ...h, others: h.others ? String(h.others).split(',').map(Number).sort((a, b) => a - b) : [] }))
 export function taskPage(id: number) {
   const t = taskById(id)
-  return { ...t, runList: all('select * from runs where task_id=? order by id desc', id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all('select id,title,kind,created_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
+  return { ...t, sessionList: sessionsOf(id), runList: all('select * from runs where task_id=? order by id desc', id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all('select id,title,kind,created_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
 }
 const ours = (a: any, project: string) => { if (a.project !== project) throw new Problem(`${a.name} belongs to another project.`) }
 export function createTask(body: any, by = 'you', extra: Record<string, any> = {}) {
@@ -98,6 +101,7 @@ export function createTask(body: any, by = 'you', extra: Record<string, any> = {
   const a = p.agent_id ? agentById(p.agent_id) : undefined, project = extra.project ?? a?.project ?? HOME
   if (a) ours(a, project); else p.agent_id = null
   if (p.cwd) p.cwd = folder(p.cwd)
+  p.session = p.session === 'continue' ? 'continue' : ''
   p.status = STATUSES.includes(p.status) && p.status !== 'running' ? p.status : p.agent_id ? 'ready' : 'inbox'
   const now = Date.now()
   const id = insert('tasks', { priority: 2, position: now, ...p, title: String(p.title).trim().slice(0, 200), created_by: by, created_at: now, updated_at: now, ...extra, project })
@@ -112,6 +116,7 @@ export function updateTask(id: number, body: any, by = 'you') {
   if (p.agent_id === '') p.agent_id = null
   if (p.agent_id) ours(agentById(p.agent_id), old.project)
   if (p.cwd) p.cwd = folder(p.cwd)
+  if (p.session !== undefined) p.session = p.session === 'continue' ? 'continue' : ''
   if (p.status !== undefined && !STATUSES.includes(p.status)) throw new Problem('Unknown status.')
   if (p.status === 'running' && old.status !== 'running') p.status = 'ready' // the dispatcher starts it
   if (p.status === 'ready' && !(p.agent_id ?? old.agent_id)) throw new Problem('Assign an agent first, then the task can start.')
@@ -124,7 +129,9 @@ export function updateTask(id: number, body: any, by = 'you') {
   changed('tasks'); void dispatch()
   return t
 }
-function moved(t: any, by = '') { taskMoved(t); emit(t.status === 'done' ? 'task.done' : 'task.status', `${tag(t.id)} ${t.title} → ${t.status}`, facts(t), by) }
+function moved(t: any, by = '') { if (t.status !== 'review') dropReviews(t.id); taskMoved(t); emit(t.status === 'done' ? 'task.done' : 'task.status', `${tag(t.id)} ${t.title} → ${t.status}`, facts(t), by) }
+/** Nobody needs to review what is settled or gone. A review under way ends by itself. */
+function dropReviews(subject: number) { for (const r of all(`select id from tasks where subject_id=? and kind='review' and status in ('inbox','ready','blocked')`, subject)) setStatus(r.id, 'canceled') }
 function setStatus(id: number, status: Status, extra: Record<string, any> = {}) {
   update('tasks', 'id', id, { status, updated_at: Date.now(), ...(status === 'done' ? { done_at: Date.now() } : {}), ...extra })
   moved(taskById(id)); changed('tasks')
@@ -136,7 +143,9 @@ export function comment(id: number, author: string, body: string) {
 export function deleteTask(id: number) {
   const t = taskById(id)
   if (t.status === 'running') throw new Problem('Stop the task before deleting it.')
+  dropReviews(id)
   for (const table of ['comments', 'runs']) run(`delete from ${table} where task_id=?`, id)
+  run('delete from memories where scope=?', `task:${id}`)
   run('delete from tasks where id=?', id); changed('tasks')
 }
 
@@ -177,6 +186,7 @@ function standing(a: any) {
 - Use the crew tools: file_report for a result a person will read, create_task to hand work to another agent or to propose follow-up work, record_metric for a number worth tracking.
 - Use side_chat for detours whose steps do not matter later: lookups, trial and error, logs, deployments. It keeps your own conversation short.
 - If only the person can decide something, ask with AskUserQuestion. They may take a while to answer.
+- If only the person can do something, such as run a command you were refused, sign in or grant access, call ask_for_help and go on when it is done. Do not give up on the task for it, and do not look for a way round the refusal.
 - Other sessions may work in the same folder at the same time, also some that started after you. Change only what your task needs. Never stash, reset, switch branches or discard changes that are not yours, and when you commit, name your own files.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
   ].filter(Boolean).join('\n\n')
@@ -184,13 +194,14 @@ function standing(a: any) {
 function assignment(t: any, a: any, cwd: string) {
   const beside = [...live.values()].filter(l => l.thread.cwd === cwd)
   const talk = all('select author, body from comments where task_id=? order by id desc limit 12', t.id).reverse()
-  const past = all('select summary, outcome, verdict, note from runs where task_id=? and ended_at is not null order by id desc limit 3', t.id).reverse()
+  const past = all('select summary, outcome, verdict, note from runs where task_id=? and ended_at is not null order by id desc limit 3', t.id).reverse(), handed = past.at(-1)?.outcome === 'handover' ? past.pop() : undefined
   return [
     `# ${tag(t.id)}: ${t.title}`, t.brief, t.acceptance && `## Done when\n${t.acceptance}`,
     t.loop_max > 0 && `## This task runs in rounds\nThis is round ${t.iteration + 1} of at most ${t.loop_max}.${t.loop_until ? ` Stop when: ${t.loop_until}` : ''}\nIf the stop condition is not met at the end of this round, call finish_task with outcome "again". Otherwise use "done".`,
     t.choices.length > 0 && `## Choose how it goes on\nCall finish_task with outcome "done" and with choice set to exactly one of: ${t.choices.map((c: string) => `"${c}"`).join(', ')}.`,
     ...briefings.map(f => f(t, a)),
     beside.length > 0 && `## Under way in the same folder\n${beside.map(l => `- ${tag(l.taskId)} ${taskById(l.taskId).title} (${l.agent.id === a.id ? 'another session of yours' : l.agent.name})`).join('\n')}\nTheir changes appear while you work. Leave them alone, and read a file again right before you change it.`,
+    handed && `## Handed over from your last session\nThis task is under way. You went on in this new session, which knows nothing of the last one but this:\n\n${handed.summary}`,
     past.length && `## Earlier runs of this task\n${past.map((r, i) => `${i + 1}. ${r.outcome ?? 'ended'}${r.verdict ? `, ${r.verdict}` : ''}: ${r.summary.slice(0, 700)}${r.note ? `\n   Reviewer: ${r.note}` : ''}`).join('\n')}`,
     talk.length && `## Comments\n${talk.map(c => `- ${c.author === 'you' ? 'The person' : c.author}: ${c.body}`).join('\n')}`,
   ].filter(Boolean).join('\n\n')
@@ -257,6 +268,9 @@ async function workdir(t: any, a: any) {
 /** A follow-up goes on in the conversation the work was done in, unless something else is under way there. */
 const atRest = (id: string) => { try { return !externalOf(id) && ['ready', 'rest'].includes(thread(id).state) && ![...live.values()].some(l => l.thread.id === id) } catch { return false } }
 const CUT_OFF = ' restarted during this run.'
+/** The sessions that handed over to the next one, since the task last started anew. Together they are one run where money is concerned. */
+const chain = (id: number) => all(`select cost from runs where task_id=? and outcome='handover' and id>coalesce((select max(id) from runs where task_id=? and ended_at is not null and outcome<>'handover'),0)`, id, id)
+const costOf = (runs: { cost?: number }[]) => runs.reduce((n, r) => n + (r.cost ?? 0), 0)
 async function begin(t: any, a: any) {
   // Asked for by somebody with fewer rights: it runs with theirs.
   if (t.cap) a = { ...a, ...lesser(a, JSON.parse(t.cap)), context: 'fresh' }
@@ -264,9 +278,9 @@ async function begin(t: any, a: any) {
   setStatus(t.id, 'running')
   try {
     const cwd = await workdir(t, a)
-    const last = one('select thread_id, verdict, error from runs where task_id=? and thread_id is not null order by id desc limit 1', t.id)
-    const back = last && (last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0)) ? last.thread_id : !last && t.resume && atRest(t.resume) ? t.resume : a.context === 'continuous' && !last ? a.thread_id : undefined
-    const props = { project: t.project, agentId: a.id, taskId: t.id, append: standing(a), budget: a.run_budget || undefined, allow: a.allow }
+    const last = one('select thread_id, agent_id, outcome, verdict, error from runs where task_id=? and thread_id is not null order by id desc limit 1', t.id)
+    const back = last?.outcome === 'handover' ? undefined : last && (last.verdict === 'rejected' || last.error?.endsWith(CUT_OFF) || (a.context === 'continuous' && t.iteration > 0) || (t.session === 'continue' && last.agent_id === a.id && atRest(last.thread_id))) ? last.thread_id : !last && t.resume && atRest(t.resume) ? t.resume : a.context === 'continuous' && !last ? a.thread_id : undefined
+    const props = { project: t.project, agentId: a.id, taskId: t.id, append: standing(a), budget: a.run_budget ? Math.max(0.01, a.run_budget - costOf(chain(t.id))) : undefined, allow: a.allow }
     let th: Thread | undefined
     if (back) {
       try {
@@ -274,12 +288,20 @@ async function begin(t: any, a: any) {
         await th.send(assignment(t, a, cwd)); run('update threads set task_id=? where id=?', t.id, th.id)
       } catch { th = undefined }
     }
-    th ??= await startThread({ cwd, prompt: assignment(t, a, cwd), title: `${tag(t.id)} ${t.title}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
+    th ??= await startThread({ cwd, prompt: assignment(t, a, cwd), title: `${tag(t.id)} ${t.title}${t.sessions ? ` (${t.sessions + 1})` : ''}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
     update('runs', 'id', runId, { thread_id: th.id }); update('agents', 'id', a.id, { thread_id: th.id })
     const onTurn = (r: TurnResult) => ended(l, r)
     const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, said: 0, off: () => th!.off('turn', onTurn) }
     th.on('turn', onTurn)
-    if (a.timeout_min > 0) l.timer = setTimeout(() => { l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop() }, a.timeout_min * 60_000)
+    if (a.timeout_min > 0) {
+      // Only its own time counts, not how long it stood still for the captain.
+      let worked = 0, at = Date.now()
+      l.timer = setInterval(() => {
+        const n = Date.now(); if (th!.state !== 'waiting') worked += n - at; at = n
+        if (worked < a.timeout_min * 60_000) return
+        clearInterval(l.timer); l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop()
+      }, 1000)
+    }
     live.set(runId, l)
     emit('run.started', `${a.name} started ${tag(t.id)} ${t.title}`, { ...facts(t), run: runId, thread: th.id }, a.id)
     changed('runs')
@@ -295,7 +317,7 @@ function ended(l: Live, r: TurnResult) {
   changed('runs')
   // Work it left running in the background will wake the thread again.
   if (r.ok && !l.finish && r.background > 0) return
-  live.delete(l.runId); clearTimeout(l.timer); l.off()
+  live.delete(l.runId); clearInterval(l.timer); l.off()
   const t = taskById(l.taskId), a = agentById(l.agent.id)
   if (l.finish?.choice) update('runs', 'id', l.runId, { choice: l.finish.choice })
   const outcome = l.finish?.outcome ?? (r.ok ? 'done' : r.interrupted ? 'stopped' : 'failed')
@@ -304,6 +326,13 @@ function ended(l: Live, r: TurnResult) {
   // Let the final words reach the transcript, then free the slot.
   setTimeout(() => { if (l.thread.state === 'ready' && ![...live.values()].some(x => x.thread === l.thread)) void l.thread.close(); void dispatch() }, 1500)
   // Only the last run moves the task; an earlier one may end late. What the last run hands in counts even if the task was marked as blocked meanwhile.
+  if (outcome === 'handover') {
+    if (t.last_run === l.runId && t.status === 'running') {
+      if (a.run_budget > 0 && costOf(chain(t.id)) >= a.run_budget) { comment(t.id, 'figment', `Its sessions together reached the limit of $${a.run_budget} for a run.`); setStatus(t.id, 'blocked') } else setStatus(t.id, 'ready')
+    }
+    emit('run.handed_over', `${a.name} goes on with ${tag(t.id)} ${t.title} in a new session`, { ...facts(taskById(t.id)), run: l.runId, thread: l.thread.id }, a.id)
+    return changed('runs', 'tasks')
+  }
   if (t.last_run === l.runId && (t.status === 'running' || (t.status === 'blocked' && l.finish && outcome !== 'stopped'))) {
     if (outcome === 'failed' || outcome === 'blocked' || outcome === 'stopped') {
       if (r.error && !l.finish) comment(t.id, 'figment', `The run ended with an error: ${r.error}`)
@@ -327,7 +356,7 @@ function ended(l: Live, r: TurnResult) {
   changed('runs', 'tasks')
 }
 /** A lead that finished without a verdict leaves the decision to the person. */
-function handBack(t: any) { const s = t.subject_id && taskById(t.subject_id); if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
+function handBack(t: any) { const s = t.subject_id && tasks('t.id=?', t.subject_id)[0]; if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
 async function stopRun(runId: number, _to: string) {
   const l = live.get(runId); if (!l) return
   l.finish = { outcome: 'stopped', summary: 'Stopped by the person.' }
@@ -353,6 +382,15 @@ const runOf = (t: Thread) => [...live.values()].find(l => l.thread.id === t.id)
 export function callerOf(t: Thread) {
   const l = runOf(t), a = t.agentId ? one('select name from agents where id=?', t.agentId) : undefined
   return { id: t.agentId ?? null, name: (a?.name ?? 'a session') as string, task: l?.taskId ?? null, depth: l ? taskById(l.taskId).depth + 1 : (t.chain ?? -1) + 1, mode: t.mode, allow: t.allow, count: () => l ? ++l.said : ++t.made }
+}
+const HANDOVERS = 10
+/** Ends the session of a task, but not the task: it goes on in a new one that knows only `text`. */
+export function handOver(t: Thread, text: string) {
+  const l = runOf(t)
+  if (!l || l.finish) throw new Problem('No task is under way here.')
+  if (text.trim().length < 40) throw new Problem('The next session knows nothing of this one. Write down what is done, what is left and where things are.')
+  if (chain(l.taskId).length >= HANDOVERS) throw new Problem(`This task already went through ${HANDOVERS} handovers. Finish it here, or hand it in as blocked.`)
+  l.finish = { outcome: 'handover', summary: text.trim().slice(0, 12_000) }
 }
 /** Reaches an agent in the middle of its work. False if it is not at work, or already handing in. */
 export function tellAtWork(agentId: string, text: string) {
@@ -395,11 +433,11 @@ function crewTools(t: Thread) {
       const l = mine()
       return `Filed as report ${fileReport({ ...a, run_id: l?.runId, task_id: t.taskId, agent_id: t.agentId, project: t.project }, t.agentId ? author() : 'A session', l ? taskById(l.taskId).depth : 0, t.agentId ?? t.id)}.`
     })),
-    tool('wait_for_captain', 'Puts what you need from the person on their list of decisions, where they see it without opening this conversation. Call it right before you end a turn that cannot go on without them: a decision, an approval, access, something only they can do. It does not wait; end your turn after it, and their answer comes as the next message. Not for a finished result, and not for offers of more work. During a task use AskUserQuestion or finish_task with outcome "blocked" instead.', {
+    tool('wait_for_captain', 'Puts what you need from the person on their list of decisions, where they see it without opening this conversation. Call it right before you end a turn that cannot go on without them: a decision, an approval, access, something only they can do. If you could go on in this turn once they have done it, call ask_for_help instead. This does not wait; end your turn after it, and their answer comes as the next message. Not for a finished result, and not for offers of more work. During a task use AskUserQuestion or finish_task with outcome "blocked" instead.', {
       need: z.string().describe('What you need and why, with your recommendation. It must make sense without the conversation.'),
     }, guard(a => {
       const l = mine()
-      if (l && !l.finish) throw new Problem('A task is under way. Ask with AskUserQuestion, or hand it in with outcome "blocked".')
+      if (l && !l.finish) throw new Problem('A task is under way. Ask with AskUserQuestion or ask_for_help, or hand it in with outcome "blocked".')
       if (!t.human && one('select branch from threads where id=?', t.id)?.branch === 'side') throw new Problem('This is a side chat of your own. Put it into your answer.')
       if (!a.need.trim()) throw new Problem('Say what you need.')
       t.need = a.need.trim().slice(0, 2000); return 'It is on their list once your turn ends. End your turn now.'
@@ -416,6 +454,7 @@ function crewTools(t: Thread) {
     }, guard(a => {
       const l = mine()
       if (!l) throw new Problem('There is no running task to finish.')
+      if (l.finish?.outcome === 'handover') throw new Problem('This task already goes on in a new session. End your turn now.')
       if (a.outcome === 'again' && !taskById(l.taskId).loop_max) throw new Problem('This task does not run in rounds. Use done, blocked or failed.')
       const choices: string[] = taskById(l.taskId).choices, choice = choices.find(c => c.toLowerCase() === a.choice?.trim().toLowerCase())
       if (choices.length && a.outcome === 'done' && !choice) throw new Problem(`Set choice to one of: ${choices.join(', ')}.`)

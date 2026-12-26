@@ -15,8 +15,11 @@ import { clearUp } from './processes.ts'
 import * as trig from './triggers.ts'
 import * as files from './files.ts'
 import * as term from './term.ts'
+import * as help from './help.ts'
+import * as self from './self.ts'
 import * as stats from './stats.ts'
 import * as attention from './attention.ts'
+import { settle } from './cards.ts'
 import { followUp } from './followup.ts'
 import * as journal from './journal.ts'
 import { buildIn, buildInAll } from './builtin.ts'
@@ -34,7 +37,6 @@ import { guide } from './guide.ts'
 import { nodeTypes } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
 import { subagent, readBack, fileOf, Items } from './transcripts.ts'
-import * as self from './self.ts'
 
 const { Problem } = T
 const claude = config.claudePath
@@ -59,10 +61,12 @@ type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who; /** The 
 type Handler = (c: Ctx) => unknown
 const routes: { method: string; match: RegExp; run: Handler }[] = []
 const on = (method: string, path: string, h: Handler) => routes.push({ method, match: new RegExp(`^${path.replace(/:n/g, '(\\d+)').replace(/:id/g, '([\\w-]+)')}$`), run: h })
+/** Names the pages that are on disk now, so that a tab from before an update can tell that it is old. */
+const build = () => { try { return /<script[^>]* src="([^"]+)"/.exec(readFileSync(join(import.meta.dirname, '../dist/index.html'), 'utf8'))?.[1] ?? '' } catch { return '' } }
 const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Missing ${what}.`); return v }
 
 on('GET', '/api/state', async c => ({
-  who: c.who, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
+  build: build(), who: c.who, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), automatic: team.automaticToday(), timezone: config.timezone,
   models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
   slots: { used: T.liveThreads().length, ...T.capacity(), working: team.liveRuns().length, low: T.lowMemory(), chosen: { max: setting('max_live', 0), crew: setting('max_crew', 0) } }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - T.freeMemory() / totalmem() },
   folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
@@ -91,7 +95,8 @@ on('POST', '/api/threads/:id/send', c => T.thread(c.p[0]).send(String(c.body.tex
 on('POST', '/api/threads/:id/stop', c => T.thread(c.p[0]).stop())
 on('POST', '/api/threads/:id/close', c => T.thread(c.p[0]).close())
 on('POST', '/api/threads/:id/configure', c => T.thread(c.p[0]).configure(c.body))
-on('POST', '/api/threads/:id/asks/:id', c => T.thread(c.p[0]).answer(c.p[1], c.body))
+on('POST', '/api/threads/:id/asks/:id', c => T.thread(c.p[0]).answer(c.p[1], c.body.terminal ? { ...c.body, message: help.withOutput(c.p[0], c.p[1], c.body.message) } : c.body))
+on('POST', '/api/threads/:id/asks/:id/terminal', c => help.openTerminal(c.p[0], c.p[1]))
 on('POST', '/api/threads/:id/fork', async c => ({ id: await branches.fork(c.p[0], c.body.upTo) }))
 on('POST', '/api/threads/:id/side', async c => ({ id: await branches.side(c.p[0], String(c.body.text ?? ''), c.body.images ?? [], c.body.upTo) }))
 on('POST', '/api/threads/:id/back', c => branches.bringBack(c.p[0], c.body.how === 'summary' ? 'summary' : 'answer'))
@@ -113,6 +118,7 @@ on('GET', '/api/briefing', c => journal.briefing(c.project))
 on('GET', '/api/journal', c => journal.pages(c.project, c.q.get('before') ?? undefined))
 on('POST', '/api/journal/write', c => { const why = journal.keepLog(c.project, 'you'); if (why) throw new Problem(why, 409) })
 on('POST', '/api/attention/read', c => attention.markRead((c.body.keys ?? []).map(String), !!c.body.unread))
+on('POST', '/api/attention/settle', c => settle(c.project, String(c.body.key ?? ''), String(c.body.act ?? ''), String(c.body.note ?? '')))
 on('POST', '/api/attention/snooze', c => attention.snooze(String(c.body.key), Number(c.body.minutes) || 60))
 on('POST', '/api/follow-ups', c => followUp(String(c.body.key ?? ''), c.body))
 on('POST', '/api/attention/caught-up', c => attention.caughtUp(c.project))
@@ -120,7 +126,7 @@ on('GET', '/api/agents', c => c.q.get('all') ? team.everyone(c.project) : team.a
 on('POST', '/api/agents', c => team.saveAgent(undefined, c.body, c.project))
 on('PUT', '/api/agents/:id', c => team.saveAgent(c.p[0], c.body))
 on('POST', '/api/agents/:id/checkin', c => team.createCheckin(c.p[0], c.body.note ?? ''))
-on('GET', '/api/agents/:id/memory', c => self.memory(c.p[0]))
+on('GET', '/api/agents/:id/memory', c => self.allNotes(c.p[0]))
 on('POST', '/api/agents/:id/memory', c => self.remember(c.p[0], String(c.body.text ?? '')))
 on('DELETE', '/api/agents/:id/memory/:n', c => self.forget(c.p[0], Number(c.p[1])))
 on('GET', '/api/moods', () => faces.moods())
@@ -130,7 +136,7 @@ on('PUT', '/api/avatars/:id', c => faces.saveFace(c.p[0], c.body))
 on('DELETE', '/api/avatars/:id', c => faces.dropFace(c.p[0]))
 on('GET', '/api/tasks', c => team.tasks(`t.project=? and (t.status not in ('done','canceled') or t.updated_at > ?)`, c.project, Date.now() - 14 * 86_400_000))
 on('POST', '/api/tasks', c => team.createTask(c.body, 'you', { project: c.project }))
-on('GET', '/api/tasks/:n', c => team.taskPage(Number(c.p[0])))
+on('GET', '/api/tasks/:n', c => ({ ...team.taskPage(Number(c.p[0])), notes: self.notesOn(Number(c.p[0])) }))
 on('PUT', '/api/tasks/:n', c => team.updateTask(Number(c.p[0]), c.body))
 on('DELETE', '/api/tasks/:n', c => team.deleteTask(Number(c.p[0])))
 on('POST', '/api/tasks/:n/comment', c => { team.comment(Number(c.p[0]), 'you', String(c.body.body ?? '')) })

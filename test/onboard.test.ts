@@ -23,7 +23,7 @@ try {
   // an agent asks for a change
   const { id } = (await s.api('GET', '/api/projects')).find((x: any) => x.name === 'Tides'), api = (m: string, path: string, body?: any) => s.api(m, path, body, { 'x-figment-project': id }), who = (await api('GET', '/api/agents'))[1]
   await api('POST', '/api/threads', { prompt: `proposes ${JSON.stringify({ agents: [{ name: who.name, mode: 'auto', goal: 'Fewer questions.' }, { name: 'Nemo', role: 'Data analyst', instructions: 'Count things.' }] })}` })
-  await p.goto(s.base + '/'); await p.locator('.qi', { hasText: 'A change to the crew' }).click(); await shot('bridge'); await p.getByRole('button', { name: 'Look it over' }).click(); await p.waitForURL(/\/setup\/\d+$/); await p.locator('.setup li.card').nth(1).waitFor(); await shot('proposal')
+  await p.goto(s.base + '/'); await p.locator('.qi', { hasText: 'A change to the crew' }).click(); await shot('bridge'); await p.getByRole('button', { name: 'Open in full (O)' }).click(); await p.waitForURL(/\/setup\/\d+$/); await p.locator('.setup li.card').nth(1).waitFor(); await shot('proposal')
   const text = await p.locator('main').innerText(); check('a proposal shows what was, and what would be', /Accept edits\s*Auto/.test(text) && text.includes('Nemo') && text.includes(who.goal) && text.includes('Fewer questions.'), text)
   await p.getByRole('button', { name: 'Accept', exact: true }).click(); await p.waitForURL(/\/team$/); const now = await api('GET', '/api/agents'); check('accepting it puts it in place', now.length === 6 && now.find((a: any) => a.id === who.id).mode === 'auto')
   // Pip in person

@@ -5,7 +5,6 @@ import { tool } from '@anthropic-ai/claude-agent-sdk'
 import { z } from 'zod'
 import { all, insert, one, run, transaction, update } from './db.ts'
 import { changed, emit, hush } from './bus.ts'
-import { waitEnd, waitStart } from './attention.ts'
 import { faces } from './faces.ts'
 import { nodeType } from './nodes.ts'
 import { own, projectById, setOwn } from './projects.ts'
@@ -161,14 +160,14 @@ export function proposal(id: number) {
   if (p.status === 'open') try { changes = checkSetup(p.project, setup) } catch (e: any) { if (!(e instanceof Problem)) throw e; problem = e.message }
   return { ...p, setup, changes: changes ?? (p.changes ? JSON.parse(p.changes) : null), problem }
 }
-function close(id: number, status: string, note = '', changes?: Changes) { update('proposals', 'id', id, { status, note, decided_at: Date.now(), ...(changes ? { changes } : {}) }); waitEnd(`setup:${id}`); changed('proposals', 'attention') }
+function close(id: number, status: string, note = '', changes?: Changes) { update('proposals', 'id', id, { status, note, decided_at: Date.now(), ...(changes ? { changes } : {}) }); changed('proposals', 'attention') }
 function propose(t: Thread, a: { title: string; why: string; setup: unknown }) {
   const me = callerOf(t), changes = checkSetup(t.project, a.setup)
   if (!a.title.trim()) throw new Problem('Give the proposal a title.')
   for (const o of all(`select id from proposals where thread_id=? and status='open'`, t.id)) close(o.id, 'replaced')
   if (one<{ n: number }>(`select count(*) n from proposals where project=? and status='open'`, t.project)!.n >= 10) throw new Problem('Ten proposals already wait for the person. Let them answer those first.')
   const id = insert('proposals', { project: t.project, thread_id: t.id, task_id: me.task, agent_id: me.id, author: me.name, title: a.title.trim().slice(0, 120), why: a.why.trim().slice(0, 4000), setup: a.setup, changes, created_at: Date.now() })
-  waitStart(`setup:${id}`, 'setup', me.id, t.project); changed('proposals', 'attention')
+  changed('proposals', 'attention')
   emit('setup.proposed', `${me.name} proposes: ${a.title.trim().slice(0, 120)}`, { proposal: id, project: t.project, agent: me.id, depth: me.depth }, me.id ?? t.id)
   return id
 }

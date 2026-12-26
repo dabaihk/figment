@@ -49,6 +49,11 @@ export function SetupPage() {
 
 type Proposal = { id: number; title: string; why: string; author: string; status: string; note: string; thread_id: string; created_at: number; changes: Changes | null; problem: string }
 const ENDED: Record<string, string> = { accepted: 'You accepted this.', declined: 'You declined this. Nothing was changed.', replaced: 'A later proposal from the same conversation took its place.' }
+/** What a proposal would change, on its card on the bridge. */
+export function Proposed({ id }: { id: number }) {
+  const r = useApi<Proposal>(`/api/proposals/${id}`, ['proposals', 'agents', 'workflows', 'settings']), p = r.data
+  return !p ? r.error ? <p className="m-note error"><L.OctagonAlert size={15} />{r.error}</p> : <Loading /> : <>{p.problem && <p className="m-note error"><L.OctagonAlert size={15} />It no longer fits, so it can only be declined: {p.problem}</p>}{p.changes && <ChangesView c={p.changes} />}</>
+}
 export function ProposalPage({ id }: { id: number }) {
   const r = useApi<Proposal>(`/api/proposals/${id}`, ['proposals', 'agents', 'workflows', 'settings']), p = r.data, [note, setNote] = useState(''), [busy, setBusy] = useState(false)
   if (!p) return r.error ? <div className="page"><Empty icon={L.UserRoundCog} title="That proposal does not exist" action={<Button onClick={() => go('/')}>Back to the {say.home.toLowerCase()}</Button>} /></div> : <Loading />

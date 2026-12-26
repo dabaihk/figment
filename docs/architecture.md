@@ -18,9 +18,23 @@ An agent has tasks, and a task has sessions. Whether work comes back is a matter
 | --- | --- | --- |
 | Agent | Role, goal, limits, its memory, and what it may do without asking | `agents`, `memories`; `server/self.ts` |
 | Task | One piece of work. A one-off task is an order; a recurring one is a standing order that puts a new task on the board each time (`trigger_id`) | `tasks`, `triggers` |
-| Session | The conversation the work is done in. A recurring task gets a new one each time, or goes on in that of last time (`action.session`) | `runs.thread_id`, `threads` |
+| Session | The conversation the work is done in. A task has as many as it needs, and one can serve several tasks | `runs.thread_id`, `threads` |
 
-An agent adds and removes notes in its memory with `remember` and `forget`, and reads them with each assignment. It can give up rights with `change_permissions`; more rights are granted only by the captain, on a card that shows them. Work asked for by somebody with fewer rights (`cap`) can change neither.
+**Sessions of a task.** `session` on a task says whether its rounds, and running it again, go on in one session (`continue`) or get a new one each. A recurring task says the same for its turns (`action.session`). An agent can split the context in three ways: `side_chat` for a detour that comes back, `new_session` to go on with the same task in an empty session that gets only its handover, and `create_task` for work that stands on its own. Sessions that hand over to each other share the dollars of one run, and there are at most ten in a row.
+
+**Memory** has a level for each layer. What an agent knows when a session starts is put together from these:
+
+| Part | Lasts | Written by |
+| --- | --- | --- |
+| Role, goal, instructions | For the agent, in the system prompt | The captain |
+| Its notes (`memories`, no scope) | For all tasks of the agent | The agent with `remember`, or the captain |
+| Notes on the work (`scope` is `task:…` or `order:…`) | For all sessions of a task, and all turns of a recurring one | The agent with `about: task` |
+| Brief, last three results, comments, handover | For the task | Whoever gave it, and its earlier runs |
+| The conversation itself | For the session | Claude Code, which shortens it when it is full |
+
+Notes come with the assignment, not in the system prompt, so a new one does not cost a long session its cache. `remember` can replace several notes by one, because the room is limited. Claude Code also keeps files of its own per folder; those are shared by every session there and are no part of this.
+
+An agent can give up rights with `change_permissions`; more rights are granted only by the captain, on a card that shows them. Work asked for by somebody with fewer rights (`cap`) can change neither.
 
 `server/triggers.ts` turns a schedule, a loop, an event, a local hook call, a commit or a changed file into a task, a check-in or a message. In the interface these are called standing orders.
 
@@ -68,6 +82,27 @@ Four modules stand on the two layers. They use them through a few openings and a
 
 It also records how long work waited for you.
 
+### The life of a card
+
+A task is the unit of work. The unit of what passes between the crew and you is the **card**. Nothing stores a card: `cards()` derives it from the record it stands for, so it is there as long as that record waits and cannot outlive it. `CARDS` lists every kind, with every way out; `server/cards.ts` carries them out, and does not compile if one is missing.
+
+| Kind | Comes from | You settle it with | It also goes when |
+| --- | --- | --- | --- |
+| `permission` | A tool that needs a yes | Allow once, allow for this session, refuse | The session stops |
+| `question` | `AskUserQuestion` | Answer, skip | The session stops |
+| `plan` | A session in plan mode | Approve, ask for changes, hand over | The session stops |
+| `help` | `ask_for_help`: something only you can do | Done, I won't do this | The session stops, or its turn ends |
+| `review` | A task that was handed in, unless a lead on duty has its review | Accept, send back | The task is moved or deleted |
+| `blocked` | A task that failed, was stopped or cannot go on | Run again, give up | The task is moved or deleted |
+| `approval` | The approval step of a workflow | Approve, send back | The workflow is stopped or goes back |
+| `setup` | `propose_setup` | Accept, decline | A later proposal of the same conversation replaces it |
+| `needs` | A conversation that ended with something for you | Answer, settled | You write there, or archive it |
+| `done`, `report`, `flow`, `message` | Results and messages | Read | You open or answer it |
+
+The steps are the same for all: it **appears**, may be **snoozed**, and is **settled** by you or **withdrawn** because what it stood for moved on. There is nothing to archive or delete: the record behind it stays where it belongs, on the task, the proposal, the run or the conversation, with your decision and note. The reports of a task are settled with its card.
+
+`GET /api/attention` sends each card with its `acts`, and `POST /api/attention/settle` takes `{ "key": …, "act": …, "note": … }`. The page draws the buttons from that, so a tab that is older than the server can still settle a kind it does not know. Such a tab also says that it is old.
+
 ## Side chats and forks
 
 `server/branches.ts` splits a conversation. A side chat is a copy with everything said so far, deals with one request, and is brought back as a note or discarded; the main transcript never holds its steps. A note is added without starting a turn, and Claude reads it with the next message. Claude has the same through the `side_chat` tool, which returns only the result. A side chat keeps the tools and the instructions of the main one, so what is cached of the conversation is used again.
@@ -97,6 +132,12 @@ On the first visit to the bridge the captain is asked for a name and a picture. 
 Every session is a Claude process of its own, and so is every task the crew carries out. How many run at once follows the machine: four for each processor core, two of them kept for the captain, and none that would leave less than a tenth of the memory. Settings > Parallel work changes the numbers. An agent takes as many tasks as fit, unless it keeps one long conversation or writes the log. A run that waits for the captain does not count towards the crew's share.
 
 Tasks of one agent may meet in one folder. Agents are told so, and what else is under way there; with "Own worktree for each task" they cannot get in each other's way at all.
+
+## When an agent needs a hand
+
+Some things only the captain can do: run a command that was refused to the agent, sign in, grant access, click something on another site. For those a session has `ask_for_help` (`server/help.ts`). It keeps its work in hand and waits, as it does for a question, and goes on in the same turn with the answer. If it asks for a command, the card offers a terminal in the agent's folder with the command typed in. It never starts by itself: the captain presses Enter. A command with line breaks or invisible characters is refused, because it could run or hide something before it is read. The captain chooses whether the agent sees what the terminal shows. The terminal stays open afterwards, under Files.
+
+The time limit of a run does not count while it waits for the captain. A restart of Figment ends the wait; the agent then goes on with its task and can ask again.
 
 ## When a conversation needs the captain
 

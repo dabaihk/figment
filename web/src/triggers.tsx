@@ -36,7 +36,7 @@ export function Schedule({ value, onChange, tz, optional }: { value?: Spec; onCh
 }
 
 /** Whether the turns of a recurring task share one session. */
-export const SessionField = ({ value, onChange }: { value?: string; onChange: (v: string) => void }) => <Field label="Session" hint={value === 'continue' ? 'It remembers the last times. A long session costs more each time.' : undefined}>{i => <Select id={i} value={value ?? ''} onChange={onChange} options={[['', 'A new one each time'], ['continue', 'Go on in the one of last time']]} />}</Field>
+export const SessionField = ({ value, onChange }: { value?: string; onChange: (v: string) => void }) => <Field label="Session" hint={value === 'continue' ? 'It remembers everything so far. A long session costs more each time.' : 'It gets the task, its notes and the last results.'}>{i => <Select id={i} value={value ?? ''} onChange={onChange} options={[['', 'A new one each time'], ['continue', 'Go on in the one of last time']]} />}</Field>
 
 export function TriggerEditor({ id }: { id?: string }) {
   const agents = useEveryone(), s = useAppState(), old = useApi<any>('/api/triggers', ['triggers']).data?.find((t: any) => t.id === id)

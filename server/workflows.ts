@@ -8,7 +8,6 @@ import { randomUUID } from 'node:crypto'
 import { config } from './config.ts'
 import { all, insert, one, run, update } from './db.ts'
 import { bus, changed, emit } from './bus.ts'
-import { waitEnd, waitStart } from './attention.ts'
 import { isOpen, own } from './projects.ts'
 import { Problem } from './threads.ts'
 import { callerOf, guard, MAX_DEPTH, toolsForAll } from './team.ts'
@@ -113,14 +112,13 @@ function enter(id: number, node: Node, input: string) {
     const r = type.start({ flow: f, step, node, data: node.data, input: input.slice(0, MAX_TEXT), fill: filler(f, input), startFlow: (w, text) => { if (workflowById(w).project !== f.project) throw new Problem('That workflow belongs to another project.'); return startFlow(w, { text }, `flow:${id}`, f.depth + 1) } })
     if ('port' in r) return leave(step, r)
     update('steps', 'id', step, { task_id: r.task_id, child_id: r.child_id, due_at: r.due_at, status: r.person ? 'asking' : 'running' })
-    if (r.person) { waitStart(`step:${step}`, 'approval', null, f.project); changed('attention') }
+    if (r.person) changed('attention')
   } catch (e: any) { leave(step, { port: 'failed', output: String(e.message ?? e) }, !g.edges.some(x => x.from === node.id && x.port === 'failed')) }
 }
 /** A step is over: settle the ways out of it, and start what comes next. */
 function leave(id: number, r: Done, fatal = false) {
   const s = one('select * from steps where id=?', id)
   if (!s || s.stale || !['running', 'asking'].includes(s.status)) return
-  if (s.status === 'asking') waitEnd(`step:${id}`)
   const f = flowById(s.flow_id), g = read(f.graph), node = g.nodes.find(n => n.id === s.node)!, back = backEdges(g), exits = g.edges.filter(e => e.from === s.node)
   const failed = r.port === 'failed', lost = fatal || (failed && !exits.some(e => e.port === 'failed'))
   update('steps', 'id', id, { status: failed ? 'failed' : 'done', port: r.port, output: r.output.slice(0, MAX_TEXT), ended_at: Date.now() })
@@ -175,7 +173,6 @@ function go(id: number) {
   finish(id, 'done', '', last.map(s => last.length > 1 ? `## ${g.nodes.find(n => n.id === s.node)!.name}\n${s.output}` : s.output).filter(Boolean).join('\n\n'))
 }
 function halt(s: any) {
-  if (s.status === 'asking') waitEnd(`step:${s.id}`)
   if (!['running', 'asking'].includes(s.status)) return
   update('steps', 'id', s.id, { status: 'stopped', ended_at: Date.now() })
   if (s.task_id) cancelTask(s.task_id)
