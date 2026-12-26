@@ -29,6 +29,7 @@ import * as flows from './workflows.ts'
 import * as plugins from './plugins.ts'
 import * as setup from './setup.ts'
 import * as onboarding from './onboarding.ts'
+import * as quartermaster from './quartermaster.ts'
 import { guide } from './guide.ts'
 import { nodeTypes } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
@@ -179,6 +180,8 @@ on('POST', '/api/proposals/:n/answer', c => { if (typeof c.body.yes !== 'boolean
 on('GET', '/api/onboarding', () => onboarding.QUESTIONS)
 on('POST', '/api/onboarding/plan', c => { const p = onboarding.planFrom(c.project, c.body.answers); return { ...p, changes: setup.checkSetup(c.project, p.setup) } })
 on('POST', '/api/onboarding/talk', c => onboarding.talk(c.project, c.body))
+on('GET', '/api/quartermaster', c => quartermaster.bridge(c.project))
+on('POST', '/api/quartermaster', c => quartermaster.tell(c.project, c.body))
 
 on('GET', '/api/plugins', c => ({ plugins: plugins.plugins(c.project), libraries: plugins.LIBRARIES }))
 on('POST', '/api/plugins', c => plugins.addPlugin(c.body))

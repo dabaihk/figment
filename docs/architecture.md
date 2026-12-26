@@ -82,6 +82,8 @@ The browser turns speech into text (`web/src/dictation.tsx`). When the person st
 
 `server/builtin.ts` gives every project its log keeper, and Pip, the quartermaster, who helps set it up. They can be turned off, not retired. They are not of the crew: `agents()` leaves them out, so they are not in the crew's overview, their prompts, the scores or `@crew`, and `everyone()` adds them. Templates for the crew itself are `posts` in `web/src/voice.ts`.
 
+Pip is always on the bridge (`server/quartermaster.ts`, `web/src/pip.tsx`). What Pip notices there, such as a workflow that cannot start or a lead whose tasks wait because the others may do more, follows plain rules and uses no model. What the captain says goes into one conversation, which goes on for a day after its last turn or until it has used most of its budget; then a new one begins. Every change is still a proposal.
+
 ## Faces
 
 A person is a folder with one picture per mood: `calm`, `working`, `bored`, `confused`, `happy`, `worried`, `asleep`. Only `calm` is needed; it stands in for the others. Agents name the person they look like. `server/faces.ts` reads each agent's mood from the work alone, so nothing has to be kept up to date.
