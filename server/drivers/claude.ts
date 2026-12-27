@@ -5,14 +5,12 @@ import { claudeKey } from '../login.ts'
 import { launch } from '../processes.ts'
 import { claudeRules } from '../private.ts'
 import { externals, fileOf, listFiles, parseLines, readBack, readFrom, subagent, toItems } from '../transcripts.ts'
-import type { Answer, Driver, Event, Item, Message, Mode, Note, Op, Session, Setup } from './driver.ts'
+import type { Access, Answer, Driver, Event, Item, Message, Mode, Note, Op, Session, Setup } from './driver.ts'
 
 /** Background work that is a part of Claude itself and ends with it. The rest are programs of their own. */
 const INSIDE = /agent|workflow|mcp|teammate/
 const HOOKS = ['PostToolUse', 'PostToolUseFailure', 'Stop', 'SubagentStop', 'SessionStart', 'SessionEnd', 'UserPromptSubmit', 'Notification', 'PreCompact']
 const UUID = /^[0-9a-f]{8}-[0-9a-f-]{27}/
-/** What the next session signs in with. */
-let key: Awaited<ReturnType<typeof claudeKey>> = { env: {}, login: false }
 const APP = { CLAUDE_AGENT_SDK_CLIENT_APP: 'figment/0.1' }
 
 class Inbox implements AsyncIterable<SDKUserMessage> {
@@ -21,7 +19,10 @@ class Inbox implements AsyncIterable<SDKUserMessage> {
   private closed = false
   push(m: SDKUserMessage) { this.waiting.push(m); this.wake?.() }
   close() { this.closed = true; this.wake?.() }
+  /** Nothing goes out before this. */
+  checked: Promise<unknown> = Promise.resolve()
   async *[Symbol.asyncIterator]() {
+    await this.checked
     for (;;) {
       while (this.waiting.length) yield this.waiting.shift()!
       if (this.closed) return
@@ -36,19 +37,19 @@ class ClaudeSession implements Session {
   private inbox = new Inbox()
   private closed = false; private stderr = ''; private costSeen = 0
   /** The login pays for it, and not a key. */
-  private login = key.login; private refused = ''; private model = ''; private spentPlan = false
+  private login: boolean; private access: Access; private refused = ''; private model = ''; private spentPlan = false
   /** Notes that were added and not yet answered. */
   private notes = 0
   /** The parts of the message that is being written, by their place in it, and those that have come whole or were cut off. */
   private streaming: { message: string; parts: Map<number, { id: string; kind: Item['kind'] }>; done: Set<string> } = { message: '', parts: new Map(), done: new Set() }
   private on: (e: Event) => void
   constructor(s: Setup, on: (e: Event) => void) {
-    this.on = on
+    this.on = on; this.access = s.access; this.login = !s.access.billed
     const hook = (name: string) => [{ hooks: [async (input: any) => { on({ type: 'hook', name, input }); return {} }] }]
     const options: Options = {
       cwd: s.cwd, ...(s.resume ? { resume: s.id } : { sessionId: s.id }),
       pathToClaudeCodeExecutable: config.claudePath || undefined,
-      env: childEnv({ ...key.env, ...APP, CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', /* the captain may take hours to help */ CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: '100000000' }),
+      env: childEnv({ ...s.access.env, ...APP, CLAUDE_CODE_ENABLE_TODO_TOOLS: '1', /* the captain may take hours to help */ CLAUDE_CODE_SDK_MCP_TOOL_IDLE_TIMEOUT: '100000000' }),
       model: s.model || undefined, effort: (s.effort || undefined) as any, permissionMode: s.mode as any,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: s.append } as any,
       // A repository can bring hooks and tools of its own, which run without asking. They load only where that was agreed to.
@@ -61,9 +62,10 @@ class ClaudeSession implements Session {
       hooks: Object.fromEntries(HOOKS.map(n => [n, hook(n)])),
       spawnClaudeCodeProcess: o => launch(s.id, o, d => { this.stderr = (this.stderr + d).slice(-4000) }),
     }
+    let checked = () => {}; this.inbox.checked = new Promise<void>(done => { checked = done })
     this.q = query({ prompt: this.inbox, options })
     this.ended = this.pump()
-    void this.introduce()
+    void this.introduce().finally(checked); void this.ended.then(checked)
   }
   private items(ops: Op[]) { if (ops.length) this.on({ type: 'items', ops }) }
 
@@ -78,7 +80,8 @@ class ClaudeSession implements Session {
     this.inbox.push({ type: 'user', uuid: n.id, parent_tool_use_id: null, message, shouldQuery: false } as any)
     return toItems({ type: 'user', uuid: n.id, message })
   }
-  interrupt() { return this.q.interrupt() }
+  /** Not before what was said to it went out, or it would stop nothing and the message would come after it. */
+  async interrupt() { await this.inbox.checked; await new Promise(r => setImmediate(r)); return this.q.interrupt() }
   async configure(p: { model?: string; effort?: string; mode?: Mode }) {
     if (p.model !== undefined) await this.q.setModel(p.model || undefined)
     if (p.mode) await this.q.setPermissionMode(p.mode as any)
@@ -100,6 +103,7 @@ class ClaudeSession implements Session {
   private async introduce() {
     try {
       const init = await this.q.initializationResult()
+      if (this.wrongPay(init.account && (init.account.apiKeySource ?? 'none'))) return
       if (init.models?.length) this.on({ type: 'models', models: init.models })
       if (init.commands?.length) this.on({ type: 'commands', commands: init.commands })
     } catch { /* the pump reports a failed start */ }
@@ -114,11 +118,11 @@ class ClaudeSession implements Session {
   }
   private take(m: any) {
     if (this.refused) return
-    // Settings of Claude Code or of the folder can bring a key of their own, which wins over the login.
-    if (m.type === 'system' && m.subtype === 'init' && this.login && m.apiKeySource === 'ANTHROPIC_API_KEY') { this.refused = 'Stopped: this session would have used an API key, billed per token, although Claude is signed in here. Look for ANTHROPIC_API_KEY in the settings of Claude Code and of this folder.'; this.q.close(); return }
+    if (m.type === 'system' && m.subtype === 'init' && this.wrongPay(m.apiKeySource ?? 'none')) return
     this.on({ type: 'alive' })
     if (m.type === 'stream_event') { if (!m.parent_tool_use_id) this.stream(m.event); return }
     if (m.type === 'assistant') {
+      if (m.error && this.access.paid) this.trouble = m.error === 'authentication_failed' ? 'signin' : m.error === 'billing_error' ? 'limit' : undefined
       if (!m.parent_tool_use_id) this.on({ type: 'working', fresh: false })
       const ops: Op[] = [], s = this.streaming
       if (!m.parent_tool_use_id && m.message.id === s.message) {
@@ -146,10 +150,24 @@ class ClaudeSession implements Session {
     if (m.subtype === 'init') this.on({ type: 'ready', max: /haiku-4/.test(m.model) ? 200_000 : 1_000_000 })
     else if (m.subtype === 'status') this.on({ type: 'status', mode: m.permissionMode || undefined, compacting: m.status === 'compacting' })
     else if (m.subtype === 'background_tasks_changed') this.on({ type: 'jobs', jobs: m.tasks.filter((t: any) => !t.ambient).map((t: any) => ({ id: t.task_id, label: t.description, kind: t.task_type, own: !INSIDE.test(t.task_type) })) })
+    // It would try a refused key ten times over some minutes.
+    else if (m.subtype === 'api_retry' && this.access.paid && (m.error_status === 401 || m.error === 'authentication_failed')) { if (!this.trouble) { this.trouble = 'signin'; void this.q.interrupt().catch(() => {}) } }
     else if (m.subtype === 'api_retry') this.on({ type: 'retry', attempt: m.attempt, of: m.max_retries })
     else if (m.subtype === 'task_progress' && m.tool_use_id) this.on({ type: 'progress', id: m.tool_use_id, meta: { progress: m.summary ?? m.description, tools: m.usage?.tool_uses, tokens: m.usage?.total_tokens } })
     else this.items(toItems(m).map(i => ['put', i]))
   }
+  /** Claude says what it signs in with before the first message, and again as the turn begins. Settings of Claude Code or of
+   *  the folder can bring a key of their own, which wins over the login. */
+  private wrongPay(source: string | undefined) {
+    if (this.refused || source === undefined) return !!this.refused
+    const byKey = source === 'ANTHROPIC_API_KEY'
+    if (this.login && byKey) this.refused = 'Stopped: this session would have used an API key, billed per token, although Claude is signed in here. Look for ANTHROPIC_API_KEY in the settings of Claude Code and of this folder.'
+    else if (this.access.paid && this.access.env.ANTHROPIC_API_KEY && !byKey) this.refused = `Stopped: this session was to use the Anthropic key, but Claude signed in another way (${source}).`
+    if (this.refused) { this.inbox.close(); this.q.close() }
+    return !!this.refused
+  }
+  /** What the API said no with, on a key. */
+  private trouble?: 'limit' | 'signin'
   private stream(e: any) {
     const s = this.streaming
     if (e.type === 'message_start') { this.on({ type: 'working', fresh: true }); this.streaming = { message: e.message.id, parts: new Map(), done: new Set() } }
@@ -176,8 +194,8 @@ class ClaudeSession implements Session {
       type: 'result', id: m.uuid, ok: !failed, text: m.subtype === 'success' ? m.result ?? '' : '',
       error: failed ? (m.errors?.join('\n') || m.result || m.subtype.replaceAll('_', ' ')) : '', cost, ms: m.duration_ms, turns: m.num_turns ?? 0,
       tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), cached: u.cache_read_input_tokens ?? 0, tokensOut: u.output_tokens ?? 0,
-      billed: !this.login, model: this.model, reason: failed && this.spentPlan ? 'limit' : undefined,
-    })
+      billed: !this.login, model: this.model, reason: failed && this.spentPlan ? 'limit' : failed ? this.trouble : undefined,
+    }); this.trouble = undefined
   }
   private ask(tool: string, input: any, o: any): Promise<PermissionResult> {
     const kind = tool === 'AskUserQuestion' ? 'question' : tool === 'ExitPlanMode' ? 'plan' : 'permission'
@@ -195,7 +213,7 @@ export const claude: Driver = {
   name: 'claude',
   can: { allow: true, steer: true, note: true, fork: true, rewind: true, stopJob: true, usage: true, plugins: true, hooks: true, commands: true, external: true, cost: true },
   brings: ['.claude/settings.json', '.claude/settings.local.json', '.mcp.json'], climbs: false,
-  async prepare() { key = await claudeKey() },
+  prepare: paid => claudeKey(paid),
   open: (s, on) => new ClaudeSession(s, on),
   /** Claude Code writes the conversation down a moment after it is said. In the first moment of a session there is nothing to copy yet, so wait for it. */
   async fork(id, o) {
@@ -208,12 +226,12 @@ export const claude: Driver = {
   rename: (id, title, cwd) => renameSession(id, title, { dir: cwd }),
   async once(o) {
     const q = query({ prompt: o.prompt, options: {
-      cwd: config.dataDir, pathToClaudeCodeExecutable: config.claudePath || undefined, env: childEnv({ ...(await claudeKey()).env, ...APP }), abortController: o.stop,
+      cwd: config.dataDir, pathToClaudeCodeExecutable: config.claudePath || undefined, env: childEnv({ ...o.access.env, ...APP }), abortController: o.stop, maxBudgetUsd: o.budget,
       model: 'haiku', effort: 'low', title: o.title, systemPrompt: o.system, tools: [], settingSources: [], strictMcpConfig: true, persistSession: false, maxTurns: 1, thinking: { type: 'disabled' },
     } })
-    let text: string | undefined
-    for await (const m of q) if (m.type === 'result' && m.subtype === 'success' && !m.is_error) text = m.result.trim()
-    return text
+    let text: string | undefined, cost = 0
+    for await (const m of q) if (m.type === 'result') { cost = m.total_cost_usd ?? 0; if (m.subtype === 'success' && !m.is_error) text = m.result.trim() }
+    return { text, cost, model: 'haiku' }
   },
   sessions: listFiles, fileOf, back: readBack, subagent, externals,
   forward(file, from) { const r = readFrom(file, from); return { items: r.text ? parseLines(r.text) : [], end: r.end } },

@@ -22,9 +22,13 @@ The running copy belongs to root and lies outside the folders agents work in, so
 | `/var/lib/figment-avatars` | Pictures of the crew that you added or replaced |
 | `journalctl -u figment` | The log |
 
-Put `ANTHROPIC_API_KEY` into the settings file, or sign in with a Claude Console account from the page itself.
+The first choice is an API key of Anthropic, entered in the page under Settings, "What pays for the work". Give it a month cap, switch it on, and let it be used by default. The other ways are `ANTHROPIC_API_KEY` in the settings file, or signing in with a Claude Console account from the page. All of them are billed by token. An OpenAI key, for sessions with Codex, is entered in the same place.
 
-The key is billed per token, so it is used only where there is no login. As soon as Claude is signed in, new sessions use the login and the key is ignored; Settings says which of the two is in use. Only Claude sessions and the correction of dictation get the key. Terminals, git and other programs never see it. A session that finds a key somewhere else, such as in the settings of its folder, although there is a login, is stopped with an error.
+**How safe a key is.** A key from the page is kept in `keys.json` in the data folder, readable by the service's account only (mode 0600). The database, the log and the pages never hold it; Settings shows its last four characters. The file tools of Claude and the sandbox of Codex keep sessions out of that folder. But a session that may run any command as the service's account, which is often root, can read the file, and the Anthropic key is also in the environment of the Claude processes that use it, and of the commands they start. **The guard you can depend on is a spending limit at the provider:** [Anthropic](https://platform.claude.com/settings/limits), [OpenAI](https://platform.openai.com/settings/organization/limits). Use a key made for this server alone, so that you can withdraw it.
+
+**The month cap** counts what Figment itself was billed: for Claude the figure Claude Code reports, for Codex its tokens at OpenAI's prices. It is our own sum and not the bill. Several sessions without a budget that work at once can pass it a little, because Claude reports its cost only at the end of a turn. Backups of the data folder hold the keys as well.
+
+The key of the settings file is billed per token, so it is used only where there is no login, or where you choose the Anthropic key in the page and have entered no other. It has no cap until you set one under Settings. As soon as Claude is signed in, new sessions use the login and the key is ignored; Settings says which of the two is in use. Only Claude sessions and the correction of dictation get the key. Terminals, git and other programs never see it. A session that finds a key somewhere else, such as in the settings of its folder, although there is a login, is stopped with an error.
 
 ## Updates
 

@@ -16,7 +16,7 @@ async function split(parent: Thread, kind: 'fork' | 'side', title: string, upTo?
   if (upTo && !cut) throw new Problem('A branch can start only at a message.')
   const { id: sessionId, native } = await parent.driver.fork(parent.id, { native: parent.native, trusted: trustOf(parent.cwd, parent.backend).trusted, mode: parent.mode, cwd: parent.cwd, upTo: cut, title, busy: () => parent.state !== 'ready' && parent.state !== 'rest' }), at = Date.now()
   insert('threads', {
-    id: sessionId, backend: parent.backend, native_id: native, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
+    id: sessionId, backend: parent.backend, pays: parent.pays, native_id: native, title, cwd: parent.cwd, model: parent.model, effort: parent.effort, mode: parent.mode, agent_id: parent.agentId, task_id: parent.taskId, project: parent.home, mine: 1, created_at: at, active_at: at,
     parent_id: parent.id, branch: kind, parent_at: upTo ?? parent.items.list.filter(i => !i.live && !i.parent).at(-1)?.id ?? null,
   })
   // The same setup as the main conversation, so what is already cached of it is used again.

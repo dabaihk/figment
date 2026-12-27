@@ -4,7 +4,7 @@ import { tool } from './tool.ts'
 import { z } from 'zod'
 import { all, insert, one, run } from './db.ts'
 import { changed, emit } from './bus.ts'
-import { agentById, briefings, callerOf, guard, handOver, outranks, saveAgent, toolsFor } from './team.ts'
+import { agentById, briefings, callerOf, guard, handOver, outranks, programOf, saveAgent, toolsFor } from './team.ts'
 import { MODES, Problem, type Thread } from './threads.ts'
 
 // Memory has a level for each layer. The agent's own notes come with all its tasks. Notes on a piece of work come with every
@@ -73,7 +73,7 @@ toolsFor.push(t => [
     const { a } = own(t), kept = (v.drop ?? []).length ? a.allow.filter((r: string) => !v.drop!.includes(r)) : a.allow, add = [...new Set((v.allow ?? []).map(r => r.trim()).filter(r => r && !kept.includes(r)))]
     // What cannot be seen cannot be agreed to.
     if (add.some(r => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(r))) throw new Problem('A rule is one line, without invisible characters.')
-    if (add.length && a.backend === 'codex') throw new Problem('You work with Codex, which cannot keep to rules. Ask for the single command when you need it, or for another mode.')
+    if (add.length && programOf(a) === 'codex') throw new Problem('You work with Codex, which cannot keep to rules. Ask for the single command when you need it, or for another mode.')
     const want = { mode: v.mode ?? a.mode, allow: [...kept, ...add], backend: a.backend }
     if (want.mode === a.mode && !add.length && kept.length === a.allow.length) return 'Nothing would change.'
     // Another mode of the same rank is not less, only different.

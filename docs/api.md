@@ -63,7 +63,10 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `GET /api/quartermaster` | What the bridge shows of Pip: the conversation that goes on, open proposals, and what Pip noticed |
 | `POST /api/quartermaster` | Says `text` to Pip in that conversation. `fresh` begins a new one |
 | `GET /api/usage?days=7` | What turns used, by program and model, in tokens and dollars. `kind` is `billed` or `estimate`; `guessed` marks a model without a known price |
-| `POST /api/plans/<claude or codex>/try` | Tries a program again whose plan had run out. `plans` in `GET /api/state` lists those |
+| `POST /api/plans/<backend>/try` | Tries a program again whose plan had run out. `plans` in `GET /api/state` lists those |
+| `GET /api/backends` | The ways to pay: `claude`, `codex`, `claude-api`, `openai-api`, with cap, dollars billed this month, fallback, and the last four characters of a key |
+| `PUT /api/backends/<id>` | `{ "enabled": true, "cap": 50, "fallback": "claude-api", "standard": true }`, each optional. A key cannot be on without a cap; only the same program can take over; `standard` is what pays for Claude where nothing is chosen |
+| `PUT /api/backends/<id>/key` | `{ "key": "…" }` enters or replaces a key. `DELETE` removes it. No answer holds one |
 | `GET /api/updates` | Which commit runs, and the newest release: `state` is `current`, `newer`, `own`, `none`, `off` or `unknown` |
 | `PUT /api/updates` | `{ "automatic": false }` leaves new releases to you |
 | `POST /api/updates/check`, `/install` | Asks the updater to look, or to install the newest release |
@@ -71,7 +74,7 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `GET /api/proposals/<id>` | A proposal, and what it would change today |
 | `POST /api/proposals/<id>/answer` | `{ "yes": true, "note": "…" }` |
 
-An agent takes `"backend": "codex"` to work with Codex; empty is Claude. `model` and `effort` belong to the program and are cleared when it changes, unless they are valid there too. An agent with rules for tools allowed without asking, or with skills, is refused, and the message names them.
+An agent takes `"backend": "codex"` to work with Codex; empty is Claude. `claude-api` and `openai-api` run the same programs on a key that is billed by token, once it is switched on. `model` and `effort` belong to the program and are cleared when it changes, unless they are valid there too. An agent with rules for tools allowed without asking, or with skills, is refused, and the message names them.
 
 An error has a status from 400 up and `{ "error": "…" }`.
 

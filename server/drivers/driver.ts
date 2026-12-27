@@ -38,7 +38,10 @@ export class Items {
 
 // ---------------------------------------------------------------- a session that runs
 export type Mode = 'default' | 'acceptEdits' | 'plan' | 'auto' | 'dontAsk'
+/** What a session signs in with, as `prepare` found it. It holds the key, so it is never written down or shown. */
+export type Access = { env: Record<string, string>; key?: string; /** Paid by token. Otherwise the login pays. */ billed: boolean; /** The captain chose a key for it. */ paid: boolean }
 export type Setup = {
+  access: Access
   id: string; /** The program's own id for it, where that is another one. */ native: string; /** Go on with the session of this id, instead of starting it. */ resume: boolean
   cwd: string; /** Whether settings the folder brings may be loaded: they can run things. */ trusted: boolean
   model: string; effort: string; mode: Mode; /** Dollars it may spend. */ budget?: number
@@ -70,6 +73,8 @@ export type Event =
   | { type: 'progress'; id: string; elapsed?: number; meta?: Record<string, any> }
   /** A turn ended. `cost` is what it added, in dollars. */
   | { type: 'result'; id: string; ok: boolean; text: string; error: string; cost: number; ms: number; turns: number; tokensIn: number; /** Of those, read from the cache. */ cached: number; tokensOut: number; /** A key pays for it. Otherwise `cost` is what it would have been worth. */ billed: boolean; /** No price is known for the model. */ guessed?: boolean; model: string; reason?: Reason }
+  /** What the running turn has cost so far, where the program says so before its end. */
+  | { type: 'cost'; cost: number }
   | { type: 'status'; mode?: Mode; compacting: boolean }
   | { type: 'retry'; attempt: number; of: number }
   | { type: 'jobs'; jobs: Job[] }
@@ -128,7 +133,7 @@ export interface Driver {
   /** It also takes them from the folders above, up to the top of the repository. */
   climbs: boolean
   /** Finds out what has to be known before a session can start. Comes right before `open`, and fails when none may start. */
-  prepare(): Promise<void>
+  prepare(paid: boolean): Promise<Access>
   open(s: Setup, on: (e: Event) => void): Session
   /** Copies a session, up to a message if one is given, and returns the id of the copy. `busy`: what was said last may not be written down yet. */
   fork(id: string, o: { cwd: string; upTo?: string; title: string; busy: () => boolean; native: string; trusted: boolean; mode: Mode }): Promise<{ id: string; native: string }>
@@ -138,7 +143,7 @@ export interface Driver {
   toolsOf?(id: string): string[]
   rename(id: string, title: string, cwd: string): Promise<void>
   /** One answer from a small, quick model, without tools and without leaving a session behind. */
-  once(o: { system: string; prompt: string; title: string; stop: AbortController }): Promise<string | undefined>
+  once(o: { system: string; prompt: string; title: string; access: Access; budget?: number; stop: AbortController }): Promise<{ text?: string; cost: number; model: string }>
 
   // The record it keeps, one file per session. These can be large, so they are read in pieces.
   sessions(): SessionFile[]

@@ -13,8 +13,9 @@ import { bus, changed, emit, isHushed } from './bus.ts'
 import { taskMoved } from './attention.ts'
 import { allowed } from './files.ts'
 import { stillRunning } from './processes.ts'
-import { outUntil, ranOut, tryAgain, usesCredits } from './plans.ts'
-import type { Backend } from './drivers/index.ts'
+import { chosen, isPaid, mend, NAME, route, standard, stopped } from './backends.ts'
+import { outUntil, ranOut, usesCredits } from './plans.ts'
+import { BACKENDS, isBackend, programOf as program, type Backend, type Program } from './drivers/index.ts'
 import { capacity, checkChoice, extensions, knows, models, externalOf, hasRoom, Problem, startThread, thread, MODES, type Thread, type TurnResult } from './threads.ts'
 
 export const STATUSES = ['inbox', 'ready', 'running', 'blocked', 'review', 'done', 'canceled'] as const
@@ -30,10 +31,10 @@ export const toolsForAll: ((t: Thread) => any[])[] = []
 /** What other modules add to the assignment of a task when it starts. */
 export const briefings: ((t: any, a: any) => string)[] = []
 /** In its sandbox Codex runs commands unasked where Claude asks for them or, with dontAsk, refuses them. */
-const RANK: Record<Backend, Record<string, number>> = { claude: { plan: 0, dontAsk: 0, default: 1, acceptEdits: 2, auto: 3 }, codex: { plan: 0, default: 1, dontAsk: 2.5, acceptEdits: 2.5, auto: 2.5 } }
+const RANK: Record<Program, Record<string, number>> = { claude: { plan: 0, dontAsk: 0, default: 1, acceptEdits: 2, auto: 3 }, codex: { plan: 0, default: 1, dontAsk: 2.5, acceptEdits: 2.5, auto: 2.5 } }
 export type Rights = { mode: string; allow: string[]; /** The program the mode is meant for. Empty is Claude. */ backend?: string }
-export const programOf = (a: { backend?: string }): Backend => a.backend === 'codex' ? 'codex' : 'claude'
-export const PROGRAM: Record<Backend, string> = { claude: 'Claude', codex: 'Codex' }
+export const programOf = (a: { backend?: string }): Program => program(a.backend)
+export const PROGRAM: Record<Program, string> = { claude: 'Claude', codex: 'Codex' }
 const rank = (r: Rights) => RANK[programOf(r)][r.mode]
 /** May `a` do things without asking that `b` may not? Then work `b` hands to `a` must not use those rights unseen. */
 export const outranks = (a: Rights, b: Rights) => rank(a) > rank(b) || a.allow.some(r => !b.allow.includes(r))
@@ -56,7 +57,7 @@ function unfit(a: { name: string; id?: string; allow: string[] }, project: strin
 }
 /** The program of an agent, and the model and effort that go with it. Those of the other program mean nothing there. */
 function settleProgram(p: any, before: any) {
-  if (p.backend !== undefined) { if (!['', 'claude', 'codex'].includes(p.backend)) throw new Problem('Unknown program. It is claude or codex.'); if (p.backend === 'claude') p.backend = '' }
+  if (p.backend !== undefined) { if (p.backend && !isBackend(p.backend)) throw new Problem(`Unknown program. It is one of ${BACKENDS.join(', ')}.`); if (p.backend === 'claude' && standard() === 'claude') p.backend = ''; if (isPaid(p.backend) && p.backend !== before?.backend && stopped(p.backend)?.kind === 'off') throw new Problem(`The ${NAME[p.backend as Backend]} is not switched on. That is done under Settings.`) }
   const to = programOf({ backend: p.backend ?? before?.backend }), moved = !!before && to !== programOf(before)
   if (to === 'codex' && (p.duty || before?.duty)) throw new Problem('What is built in works with Claude.')
   const fits = (model: string, effort: string) => to === 'codex' ? models('codex').length > 0 && knows('codex', model, effort) : (!model || model.startsWith('claude-') || models().some(m => m.value === model)) && knows('claude', model, effort)
@@ -99,7 +100,7 @@ export function saveAgent(id: string | undefined, body: any, project = HOME) {
   if (p.reports_to) { for (let up = p.reports_to, n = 0; up; up = one('select reports_to from agents where id=?', up)?.reports_to) if (up === id || ++n > 20) throw new Problem('An agent cannot report to itself, directly or through others.') }
   if (p.reports_to === '') p.reports_to = null
   const now = Date.now()
-  if (id && before) { update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name, project); if (changedProgram) goAgain(`agent_id='${before.id}'`) }
+  if (id && before) { update('agents', 'id', id, { ...p, updated_at: now }); if (p.name !== undefined && p.name !== before.name) carryName(before.name, p.name, project); if (changedProgram || (p.backend !== undefined && p.backend !== before.backend)) goAgain(`agent_id='${before.id}'`) }
   else { id = randomUUID().slice(0, 8); insert('agents', { id, project, max_parallel: 0, ...p, created_at: now, updated_at: now }) }
   changed('agents'); if (!isHushed()) void dispatch()
   return agentById(id)
@@ -113,7 +114,7 @@ const taskOut = (t: any) => ({ ...t, depends: JSON.parse(t.depends), labels: JSO
 export function tasks(where = '1=1', ...a: any[]) {
   return all(`select t.*, (select count(*) from runs r where r.task_id=t.id) runs, (select r.id from runs r where r.task_id=t.id order by r.id desc limit 1) last_run,
     (select r.thread_id from runs r where r.task_id=t.id and r.thread_id is not null order by r.id desc limit 1) thread_id, (select r.summary from runs r where r.task_id=t.id order by r.id desc limit 1) summary,
-    (select coalesce(sum(r.cost),0) from runs r where r.task_id=t.id) cost, (select count(*) from comments c where c.task_id=t.id) comments, (select count(distinct r.thread_id) from runs r where r.task_id=t.id) sessions, (select count(*) from reports p where p.task_id=t.id) reports
+    (select coalesce(sum(r.cost),0) from runs r where r.task_id=t.id) cost, (select coalesce(sum(u.cost),0) from usage u join runs r on r.id=u.run_id where r.task_id=t.id and u.kind='billed') billed, (select count(*) from comments c where c.task_id=t.id) comments, (select count(distinct r.thread_id) from runs r where r.task_id=t.id) sessions, (select count(*) from reports p where p.task_id=t.id) reports
     from tasks t where ${where} order by t.priority, t.position, t.id`, ...a).map(taskOut)
 }
 export const taskById = (id: number) => { const t = tasks('t.id=?', id)[0]; if (!t) throw new Problem('That task does not exist.', 404); return t }
@@ -122,7 +123,7 @@ const sessionsOf = (id: number) => all(`select h.id, h.title, h.branch, h.parent
   (select group_concat(distinct r.task_id) from runs r where r.thread_id=h.id and r.task_id<>?) others from threads h where h.id in (select thread_id from runs where task_id=?) or (h.task_id=? and h.branch<>'') order by h.created_at`, id, id, id, id).map(h => ({ ...h, others: h.others ? String(h.others).split(',').map(Number).sort((a, b) => a - b) : [] }))
 export function taskPage(id: number) {
   const t = taskById(id)
-  return { ...t, sessionList: sessionsOf(id), runList: all(`select *, exists(select 1 from usage u where u.run_id=runs.id and u.kind='estimate') estimate, exists(select 1 from usage u where u.run_id=runs.id and u.guessed=1) guessed from runs where task_id=? order by id desc`, id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all('select id,title,kind,created_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
+  return { ...t, sessionList: sessionsOf(id), runList: all(`select *, exists(select 1 from usage u where u.run_id=runs.id and u.kind='estimate') estimate, exists(select 1 from usage u where u.run_id=runs.id and u.guessed=1) guessed, (select coalesce(sum(u.cost),0) from usage u where u.run_id=runs.id and u.kind='billed') billed from runs where task_id=? order by id desc`, id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all('select id,title,kind,created_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
 }
 const ours = (a: any, project: string) => { if (a.project !== project) throw new Problem(`${a.name} belongs to another project.`) }
 export function createTask(body: any, by = 'you', extra: Record<string, any> = {}) {
@@ -285,7 +286,7 @@ async function round() {
     if ([...live.values()].some(l => l.taskId === t.id)) continue
     const mine = [...live.values()].filter(l => l.agent.id === a?.id)
     if (!a || mine.length >= atOnce(a)) continue
-    if (outUntil(programOf(a))) continue
+    if (!route(chosen(a.backend), true).use) continue
     if (a.day_budget > 0 && spentToday(a.id) + held(mine) >= a.day_budget) continue
     if (t.depends.length && one<{ n: number }>(`select count(*) n from tasks where id in (${t.depends.map(Number).join(',')}) and status not in ('done','canceled')`)!.n) continue
     await begin(t, agentOut(a))
@@ -309,12 +310,12 @@ const CUT_OFF = ' restarted during this run.'
 const chain = (id: number) => all(`select cost, outcome from runs where task_id=? and outcome in ('handover','waiting') and id>coalesce((select max(id) from runs where task_id=? and ended_at is not null and outcome not in ('handover','waiting')),0)`, id, id)
 const costOf = (runs: { cost?: number }[]) => runs.reduce((n, r) => n + (r.cost ?? 0), 0)
 /** Whether a task can go on in a session: it keeps its program for life, and with Codex its tools as well. */
-const goesOn = (id: string, to: Backend) => { try { const th = thread(id), has = th.driver.toolsOf?.(id); return th.backend === to && (!has || ['finish_task', 'review_task'].every(n => has.includes(n))) } catch { return false } }
+const goesOn = (id: string, to: Program) => { try { const th = thread(id), has = th.driver.toolsOf?.(id); return th.backend === to && (!has || ['finish_task', 'review_task'].every(n => has.includes(n))) } catch { return false } }
 async function begin(t: any, a: any) {
-  const own = a, program = programOf(a)
+  const own = a, program = programOf(a), pays = chosen(a.backend)
   // Asked for by somebody with fewer rights: it runs with theirs.
   if (t.cap) a = { ...a, ...lesser(a, JSON.parse(t.cap)), context: 'fresh' }
-  const runId = insert('runs', { task_id: t.id, agent_id: a.id, backend: program, reason: t.created_by, started_at: Date.now() })
+  const runId = insert('runs', { task_id: t.id, agent_id: a.id, backend: route(pays, true).use ?? pays, reason: t.created_by, started_at: Date.now() })
   setStatus(t.id, 'running')
   try {
     if (program === 'codex') unfit(own, a.project)
@@ -326,12 +327,12 @@ async function begin(t: any, a: any) {
     let th: Thread | undefined
     if (back) {
       try {
-        th = thread(back); await th.close(); const { project: home, ...rest } = props; Object.assign(th, rest, { home })
+        th = thread(back); await th.close(); const { project: home, ...rest } = props; Object.assign(th, rest, { home, pays }); run('update threads set pays=? where id=?', pays, th.id)
         await th.send(assignment(t, a, cwd)); run('update threads set task_id=? where id=?', t.id, th.id)
       } catch { th = undefined }
     }
-    th ??= await startThread({ backend: program, cwd, prompt: assignment(t, a, cwd, left), title: `${tag(t.id)} ${t.title}${t.sessions ? ` (${t.sessions + 1})` : ''}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
-    update('runs', 'id', runId, { thread_id: th.id }); update('agents', 'id', a.id, { thread_id: th.id })
+    th ??= await startThread({ backend: pays, cwd, prompt: assignment(t, a, cwd, left), title: `${tag(t.id)} ${t.title}${t.sessions ? ` (${t.sessions + 1})` : ''}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
+    update('runs', 'id', runId, { thread_id: th.id, backend: th.used }); update('agents', 'id', a.id, { thread_id: th.id })
     const onTurn = (r: TurnResult) => ended(l, r)
     const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, said: 0, off: () => th!.off('turn', onTurn) }
     th.on('turn', onTurn)
@@ -348,6 +349,12 @@ async function begin(t: any, a: any) {
     emit('run.started', `${a.name} started ${tag(t.id)} ${t.title}`, { ...facts(t), run: runId, thread: th.id }, a.id)
     changed('runs')
   } catch (e: any) {
+    const { use, stop } = route(pays, true)
+    if (!use && stop) {
+      // The last of the month went to another in this very moment. Nobody failed.
+      update('runs', 'id', runId, { status: 'stopped', ended_at: Date.now(), outcome: 'waiting' })
+      update('tasks', 'id', t.id, { status: 'ready', not_before: stop.until, updated_at: Date.now() }); goLater(stop.until); return changed('runs', 'tasks')
+    }
     update('runs', 'id', runId, { status: 'failed', ended_at: Date.now(), outcome: 'failed', error: String(e.message ?? e) })
     comment(t.id, 'figment', `Could not start: ${e.message ?? e}`)
     setStatus(t.id, 'blocked')
@@ -401,29 +408,36 @@ function ended(l: Live, r: TurnResult) {
 }
 /** The plan ran out under it. That is nobody's failure: the task goes on in the same session once there is a new one. */
 function waits(l: Live, t: any, a: any, r: TurnResult) {
-  const b = l.thread.backend, until = r.reason === 'limit' ? ranOut(b) : outUntil(b) || Date.now(), at = new Date(until).toLocaleString('en-GB', { timeZone: config.timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
+  const b = l.thread.used; if (r.reason === 'limit' && !isPaid(b) && !stopped(b)) ranOut(b)
+  const { use, stop } = route(chosen(a.backend), true), until = use ? Date.now() : stop!.until, why = (stopped(b) ?? stop)?.why ?? `The ${PROGRAM[l.thread.backend]} plan ran out.`, plan = !isPaid(b) && stopped(b)?.kind !== 'cap', at = new Date(until).toLocaleString('en-GB', { timeZone: config.timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
   update('runs', 'id', l.runId, { status: 'stopped', outcome: 'waiting', summary: '', error: '' })
   if (t.last_run === l.runId && t.status === 'running') {
-    comment(t.id, 'figment', `The ${PROGRAM[b]} plan ran out during this run, so the task waited for it, until ${at} at the latest. Go on where you stopped, and check first what is already done.`)
+    const rest = 'Go on where you stopped, and check first what is already done.'
+    comment(t.id, 'figment', use && use !== b ? `${why} The task goes on with the ${NAME[use]}${isPaid(use) ? ', billed by token' : ''}, as was allowed under Settings. ${rest}` : plan ? `The ${PROGRAM[l.thread.backend]} plan ran out during this run, so the task waited for it, until ${at} at the latest. ${rest}` : `${why} So the task waited. ${rest}`)
     update('tasks', 'id', t.id, { status: 'ready', not_before: until, updated_at: Date.now() })
-    if (until - Date.now() < 2 ** 31) setTimeout(() => void dispatch(), Math.max(0, until - Date.now()) + 50).unref()
+    goLater(until)
   }
-  emit('run.waiting', `${tag(t.id)} ${t.title} waits for the ${PROGRAM[b]} plan`, { ...facts(taskById(t.id)), run: l.runId, thread: l.thread.id, until }, a.id)
+  emit('run.waiting', `${tag(t.id)} ${t.title} ${use && use !== b ? `goes on with the ${NAME[use]}` : plan ? `waits for the ${PROGRAM[l.thread.backend]} plan` : `waits for the ${NAME[b]}`}`, { ...facts(taskById(t.id)), run: l.runId, thread: l.thread.id, until }, a.id)
   changed('runs', 'tasks')
 }
+const goLater = (until: number) => { if (until - Date.now() < 2 ** 31) setTimeout(() => void dispatch(), Math.max(0, until - Date.now()) + 50).unref() }
 /** Codex goes on with bought credits once a plan is used up. The crew does not, unless the captain said so. One that waits for the captain is stopped when it goes on. */
 function brake() {
-  if (![...live.values()].some(l => l.thread.backend === 'codex') || !outUntil('codex')) return
-  for (const l of live.values()) if (l.thread.backend === 'codex' && l.thread.state === 'running' && !l.finish && !l.out) { l.out = true; void l.thread.stop() }
+  if (![...live.values()].some(l => l.thread.used === 'codex') || !outUntil('codex')) return
+  for (const l of live.values()) if (l.thread.used === 'codex' && l.thread.state === 'running' && !l.finish && !l.out) { l.out = true; void l.thread.stop() }
 }
 /** Tasks that wait for a plan may start at once. The dispatcher still looks at the plan. */
 function goAgain(where: string) { run(`update tasks set not_before=0 where status='ready' and ${where} and (select outcome from runs r where r.task_id=tasks.id order by r.id desc limit 1)='waiting'`) }
-const ON: Record<Backend, string> = { claude: `backend<>'codex'`, codex: `backend='codex'` }
-export function tryPlan(b: Backend) { tryAgain(b); goAgain(`agent_id in (select id from agents where ${ON[b]})`); changed('tasks'); void dispatch() }
-/** The programs whose plan has run out, for a crew that uses them. */
-export const plansOut = (project: string) => (['claude', 'codex'] as const).flatMap(b => {
-  const until = outUntil(b); if (!until || !one(`select 1 from agents where project=? and archived=0 and enabled=1 and ${ON[b]}`, project)) return []
-  return [{ backend: b, until, credits: b === 'codex' && usesCredits(), tasks: one<{ n: number }>(`select count(*) n from tasks where project=? and status='ready' and agent_id in (select id from agents where archived=0 and enabled=1 and ${ON[b]})`, project)!.n }]
+/** The agents that a way to pay was chosen for, by themselves or by the default. */
+const on = (b: Backend) => `(case backend when '' then '${standard()}' else backend end)='${b}'`
+export function tryPlan(b: Backend) { mend(b); paysAgain() }
+/** Something about the ways to pay changed, so what waited for one may go on. */
+export function paysAgain() { goAgain('1=1'); changed('tasks', 'account'); void dispatch() }
+/** The ways to pay that cannot go on, for a crew that uses them. A key is told of in any case: the captain's own sessions stand still as well. */
+export const plansOut = (project: string) => BACKENDS.flatMap(b => {
+  const stop = stopped(b); if (!stop || !['limit', 'cap', 'broken'].includes(stop.kind) || (!isPaid(b) && !one(`select 1 from agents where project=? and archived=0 and enabled=1 and ${on(b)}`, project))) return []
+  const next = route(b, true).use
+  return [{ backend: b, name: NAME[b], kind: stop.kind, why: stop.why, next: next ? NAME[next] : '', until: stop.until, credits: b === 'codex' && usesCredits(), tasks: one<{ n: number }>(`select count(*) n from tasks where project=? and status='ready' and agent_id in (select id from agents where archived=0 and enabled=1 and ${on(b)})`, project)!.n }]
 })
 /** A lead that finished without a verdict leaves the decision to the person. */
 function handBack(t: any) { const s = t.subject_id && tasks('t.id=?', t.subject_id)[0]; if (s && s.status === 'review') { comment(s.id, 'figment', 'The lead gave no verdict, so this needs your review.'); moved(s) } }
