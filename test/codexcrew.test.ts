@@ -47,6 +47,10 @@ async function work() {
   check('every turn has a row of what it used', x?.kind === 'estimate' && x.tokens_in >= 3000 && x.cached === x.tokens_in * 0.4 && x.tokens_out === x.tokens_in / 20 && x.cost > 0 && c?.kind === 'billed' && c.cost > 0, use)
   check('and the run its cost with that of its side chat, marked as an estimate', own.length === 2 && Math.abs(t.runList[0].cost - own[0].cost - own[1].cost) < 1e-9 && t.runList[0].estimate === 1 && back.runList[0].estimate === 0, [t.runList[0].cost, use, back.runList])
 }
+async function beside() {
+  const a = await codexer('Twin', { run_budget: 500, day_budget: 500 }), ids = await Promise.all([1, 2, 3].map(() => give(a, does(['run', 'sleep 4'], finish())))), ts = await Promise.all(ids.map(i => get(i, 'done'))), runs = ts.flatMap(t => t.runList)
+  check('one Codex agent works on three tasks at once', new Set(runs.map(r => r.thread_id)).size === 3 && Math.max(...runs.map(r => r.started_at)) < Math.min(...runs.map(r => r.ended_at)), runs.map(r => [r.started_at, r.ended_at]))
+}
 async function mixed() {
   const a = await codexer('Mixa'), b = await agent('Mixb'), w = await api('POST', '/api/workflows', { name: 'Mixed', graph: { nodes: [{ id: 's', type: 'start', name: 'Start', x: 0, y: 0, data: {} }, { id: 'a', type: 'agent', name: 'One', x: 1, y: 0, data: { agent: a.id, brief: does(finish('From the first step.')), review: 'none' } }, { id: 'b', type: 'decide', name: 'Two', x: 2, y: 0, data: { agent: b.id, brief: 'Look at it.', choices: 'Good\nNeeds work' } }],
     edges: [{ from: 's', port: 'out', to: 'a' }, { from: 'a', port: 'done', to: 'b' }] } })
@@ -103,7 +107,7 @@ async function plan() {
 }
 try {
   // One name runs that part alone.
-  const only = process.env.ONLY, parts = [[choice, work, change], [mixed, rights, money, rules]].map(g => g.filter(p => !only || p.name === only))
+  const only = process.env.ONLY, parts = [[choice, work, change], [mixed, rights, money, rules], [beside]].map(g => g.filter(p => !only || p.name === only))
   for (const part of parts) for (const r of await Promise.allSettled(part.map(p => p()))) if (r.status === 'rejected') check('it ran to the end', false, r.reason?.stack ?? r.reason)
   if (!only || only === 'plan') await plan()
 } catch (e: any) { check('it ran to the end', false, e.message) }

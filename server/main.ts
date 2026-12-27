@@ -94,7 +94,7 @@ on('POST', '/api/codex/signout', async () => {
   const open = T.liveThreads().filter(t => t.used === 'codex'); if (open.some(t => t.state !== 'ready')) throw new Problem('A Codex session is at work. Stop it first.', 409)
   await Promise.all(open.map(t => t.close())); return codexAccount.signOut()
 })
-on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.codex_full_access !== undefined) { setSetting('codex_full_access', c.body.codex_full_access === true); changed('settings'); void T.refit('codex') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
+on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings'); void team.dispatch() } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.codex_full_access !== undefined) { setSetting('codex_full_access', c.body.codex_full_access === true); changed('settings'); void T.refit('codex') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
 on('GET', '/api/usage-sharing', usage)
 on('PUT', '/api/usage-sharing', c => {
@@ -166,7 +166,7 @@ on('GET', '/api/avatars', () => faces.faces())
 on('POST', '/api/avatars', c => faces.saveFace(undefined, c.body))
 on('PUT', '/api/avatars/:id', c => faces.saveFace(c.p[0], c.body))
 on('DELETE', '/api/avatars/:id', c => faces.dropFace(c.p[0]))
-on('GET', '/api/tasks', c => team.tasks(`t.project=? and (t.status not in ('done','canceled') or t.updated_at > ?)`, c.project, Date.now() - 14 * 86_400_000))
+on('GET', '/api/tasks', c => team.tasks(`t.project=? and (t.status not in ('done','canceled') or t.updated_at > ?)`, c.project, Date.now() - 14 * 86_400_000).map(team.withHeld))
 on('POST', '/api/tasks', c => team.createTask(c.body, 'you', { project: c.project }))
 on('GET', '/api/tasks/:n', c => ({ ...team.taskPage(Number(c.p[0])), notes: self.notesOn(Number(c.p[0])) }))
 on('PUT', '/api/tasks/:n', c => team.updateTask(Number(c.p[0]), c.body))

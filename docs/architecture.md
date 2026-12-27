@@ -161,6 +161,10 @@ On the first visit to the bridge the captain is asked for a name and a picture. 
 
 Every session is a Claude process of its own, and so is every task the crew carries out. How many run at once follows the machine: four for each processor core, two of them kept for the captain, and none that would leave less than a tenth of the memory. Settings > Parallel work changes the numbers. An agent takes as many tasks as fit, unless it keeps one long conversation or writes the log. A run that waits for the captain does not count towards the crew's share.
 
+What a run costs is known when it ends. Until then the limits per agent and day count it with the average of the agent's last 20 runs that cost something, never more than its budget, or with what it has cost so far if that is more. Before the first run it counts as $5. The whole budget would be too much: with $500 per run and per day, one task would hold up the rest of its agent and, through the limit of the day, the whole crew. So runs side by side can pass a limit of the day by what they cost beyond the average. The budget of a run and the month cap on paid keys are not affected.
+
+`heldBack()` in `server/team.ts` is the one place that decides whether a task may start. It answers with the reason, and the board, the page of the task and the crew's own tools show it.
+
 Tasks of one agent may meet in one folder. Agents are told so, and what else is under way there; with "Own worktree for each task" they cannot get in each other's way at all.
 
 ## When an agent needs a hand
