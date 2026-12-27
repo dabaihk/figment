@@ -61,7 +61,7 @@ A thread keeps its program for life: `threads.backend` says which (`claude` or `
 
 **When a plan runs out.** `server/plans.ts` derives from the limits a program told last whether the crew may use it, and until when not. A run that ends for that reason has the outcome `waiting`: the task is `ready` again with `not_before` at the reset, keeps its worktree, and goes on in the same session. It is no failure, wakes no lead, and counts for no round and no rating. The dispatcher starts nothing on that program, and goes on with the other.
 
-`server/private.ts` lists the folders no session may look into or change. Each driver translates that one list: into rules for the file tools of Claude Code, and into the sandbox profile of Codex. `server/login.ts` decides whether Claude runs on a login or on an API key; `childEnv()` takes such keys out of everything else.
+`server/private.ts` lists the folders no session may look into or change. Each driver translates that one list: into rules for the file tools of Claude Code, and into the sandbox profile of Codex, unless the captain gave Codex full access. `server/login.ts` decides whether Claude runs on a login or on an API key; `childEnv()` takes such keys out of everything else.
 
 `server/threads.ts` keeps everything that is the same for any program: the state, the queue, the cards, cost, capacity and taking over. `server/transcripts.ts` reads the files of Claude Code and is reached only through the driver. The driver also holds what is closed to Claude's file tools.
 

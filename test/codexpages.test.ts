@@ -44,6 +44,9 @@ try {
   await p.locator('.meters').getByText('Codex, week').waitFor(); const meters = await p.locator('.meters').innerText(); check('limits have the name of their length', /Codex, week\s+42%/.test(meters) && /Codex, 3 hour window\s+5%/.test(meters), meters)
   // An agent on Codex, and a plan that ran out.
   await p.getByRole('switch', { name: 'The crew may use ChatGPT credits' }).click(); await f.until('the setting', async () => (await f.api('GET', '/api/state')).credits); await f.api('PUT', '/api/settings', { codex_credits: false })
+  const all = p.getByRole('switch', { name: 'Codex works with full access' }), isFull = async () => (await f.api('GET', '/api/state')).codex.full
+  await all.click(); await p.getByRole('button', { name: 'Give full access' }).waitFor(); check('full access is asked about first', !await isFull()); await shot('full'); await p.getByRole('button', { name: 'Give full access' }).click(); await f.until('full access', isFull)
+  await p.goto(`${f.base}/team/new?role=Engineer`); await p.getByLabel('Program', { exact: true }).selectOption('codex'); await p.getByText('Full access: no sandbox').waitFor(); check('the form says what full access means', true); await f.api('PUT', '/api/settings', { codex_full_access: false })
   await p.goto(`${f.base}/team/new?role=Engineer`); await p.getByLabel('Name', { exact: true }).fill('Cody'); await p.getByLabel('Allowed without asking').waitFor(); await p.getByLabel('Program', { exact: true }).selectOption('codex')
   check('with Codex the form has no rules, and says that the sandbox has no network', await p.getByLabel('Allowed without asking').count() === 0 && await p.getByText('has no network').count() === 1); await shot('agent')
   await p.getByRole('button', { name: 'Create agent' }).click(); const cody = await f.until('the agent', async () => (await f.api('GET', '/api/agents')).find((a: any) => a.name === 'Cody')); check('the agent works with Codex', cody.backend === 'codex')

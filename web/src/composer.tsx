@@ -12,7 +12,7 @@ export function Ring({ used, max, size = 22 }: { used: number; max: number; size
 export type Settings = { model: string; effort: string; mode: string }
 export function Pickers({ value, onChange, backend }: { backend?: string; value: Settings; onChange: (p: Partial<Settings>) => void }) {
   const s = useAppState(), m = MODES[value.mode] ?? MODES.default
-  return <><span className="pick" title={backend === 'codex' ? modeHint(value.mode) : undefined}><Select title="Permission mode" icon={m.icon} value={value.mode} onChange={mode => onChange({ mode })} options={Object.entries(MODES).map(([k, v]) => [k, v.label])} /></span><Select title="Model" value={value.model} onChange={model => onChange({ model })} options={modelOptions(s, backend)} /><span className="hide-s"><Select title="Effort" value={value.effort} onChange={effort => onChange({ effort })} options={effortOptions(s, backend, value.model)} /></span></>
+  return <><span className="pick" title={backend === 'codex' ? modeHint(value.mode, s?.codex?.full) : undefined}><Select title="Permission mode" icon={m.icon} value={value.mode} onChange={mode => onChange({ mode })} options={Object.entries(MODES).map(([k, v]) => [k, v.label])} /></span><Select title="Model" value={value.model} onChange={model => onChange({ model })} options={modelOptions(s, backend)} /><span className="hide-s"><Select title="Effort" value={value.effort} onChange={effort => onChange({ effort })} options={effortOptions(s, backend, value.model)} /></span></>
 }
 const shrink = (file: Blob) => new Promise<string>((ok, no) => {
   const url = URL.createObjectURL(file), img = new Image()

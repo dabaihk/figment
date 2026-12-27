@@ -80,6 +80,8 @@ export const externalOf = (id: string) => external.get(id)
 const threads = new Map<string, Thread>()
 let leaving = false
 export const liveThreads = () => [...threads.values()].filter(t => t.session)
+/** The captain changed what the modes of a program mean, so its open sessions are told theirs again. */
+export const refit = (p: Program) => Promise.all(liveThreads().filter(t => t.backend === p).map(t => t.session!.configure({ mode: t.mode }).catch(() => { /* the session ends and says why */ })))
 export const pendingAsks = (): Ask[] => [...threads.values()].flatMap(t => t.publicAsks())
 
 /** What a driver says no to is meant for the person. */

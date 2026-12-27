@@ -15,6 +15,7 @@ import { allowed } from './files.ts'
 import { stillRunning } from './processes.ts'
 import { chosen, isPaid, mend, NAME, route, standard, stopped } from './backends.ts'
 import { outUntil, ranOut, usesCredits } from './plans.ts'
+import { fullAccess } from './drivers/codex.ts'
 import { circleOf, circling, closeLoops, decided, hold, leadHadIt, loopById, route as wayOf, type Loop } from './loops.ts'
 import { BACKENDS, isBackend, programOf as program, type Backend, type Program } from './drivers/index.ts'
 import { capacity, checkChoice, extensions, knows, models, externalOf, hasRoom, Problem, startThread, thread, MODES, type Thread, type TurnResult } from './threads.ts'
@@ -37,7 +38,8 @@ const RANK: Record<Program, Record<string, number>> = { claude: { plan: 0, dontA
 export type Rights = { mode: string; allow: string[]; /** The program the mode is meant for. Empty is Claude. */ backend?: string }
 export const programOf = (a: { backend?: string }): Program => program(a.backend)
 export const PROGRAM: Record<Program, string> = { claude: 'Claude', codex: 'Codex' }
-const rank = (r: Rights) => RANK[programOf(r)][r.mode]
+/** With full access every mode of Codex but plan may do all there is. */
+const rank = (r: Rights) => programOf(r) === 'codex' && r.mode !== 'plan' && fullAccess() ? 3 : RANK[programOf(r)][r.mode]
 /** May `a` do things without asking that `b` may not? Then work `b` hands to `a` must not use those rights unseen. */
 export const outranks = (a: Rights, b: Rights) => rank(a) > rank(b) || a.allow.some(r => !b.allow.includes(r))
 /** The rights both have, as a mode of the program of `a`. */
@@ -245,7 +247,7 @@ function standing(a: any) {
 - If only the person can do something, such as run a command you were refused, sign in or grant access, call ask_for_help and go on when it is done. Do not give up on the task for it, and do not look for a way round the refusal.
 - Other sessions may work in the same folder at the same time, also some that started after you. Change only what your task needs. Never stash, reset, switch branches or discard changes that are not yours, and when you commit, name your own files.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
-    programOf(a) === 'codex' && `## Your sandbox\nYou work in a sandbox. ${a.mode === 'plan' ? 'You can read, but not change anything.' : 'You can write in the folder of your task and in temporary folders.'} ${['plan', 'acceptEdits'].includes(a.mode) ? 'There is no network, not even to 127.0.0.1. So npm install, a test that opens a port, or systemctl fails in it.' : 'The network, local ports and systemctl work in it.'}${['plan', 'dontAsk'].includes(a.mode) ? ' You cannot ask to leave the sandbox: hand in what needs it as blocked, and say what is missing.' : a.mode === 'auto' ? ' To write elsewhere ask to leave the sandbox and say why. A reviewer of Codex decides. What it refuses, do not try again in another way.' : ` To write elsewhere ask to leave the sandbox and say why${a.mode === 'acceptEdits' ? '; for the network ask for additional permissions instead' : ''}. The person answers, which may take a while, so put into one command what belongs together.`}`,
+    programOf(a) === 'codex' && a.mode !== 'plan' && fullAccess() ? `## Your access\nYou have full access to this server. There is no sandbox, and no command or change is asked for. The network, local ports, systemctl and files outside of your folder all work. So be careful with what other people and services here depend on.` : programOf(a) === 'codex' && `## Your sandbox\nYou work in a sandbox. ${a.mode === 'plan' ? 'You can read, but not change anything.' : 'You can write in the folder of your task and in temporary folders.'} ${['plan', 'acceptEdits'].includes(a.mode) ? 'There is no network, not even to 127.0.0.1. So npm install, a test that opens a port, or systemctl fails in it.' : 'The network, local ports and systemctl work in it.'}${['plan', 'dontAsk'].includes(a.mode) ? ' You cannot ask to leave the sandbox: hand in what needs it as blocked, and say what is missing.' : a.mode === 'auto' ? ' To write elsewhere ask to leave the sandbox and say why. A reviewer of Codex decides. What it refuses, do not try again in another way.' : ` To write elsewhere ask to leave the sandbox and say why${a.mode === 'acceptEdits' ? '; for the network ask for additional permissions instead' : ''}. The person answers, which may take a while, so put into one command what belongs together.`}`,
   ].filter(Boolean).join('\n\n').replaceAll('AskUserQuestion', programOf(a) === 'codex' ? 'ask_question' : 'AskUserQuestion')
 }
 /** `left`: the session it would have gone on in, if that did not belong to another program. */
