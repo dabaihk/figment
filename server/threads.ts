@@ -51,7 +51,7 @@ export type StartOptions = {
 /** Who a message comes from. Only what the person typed is marked as theirs; `chain` counts the automatic steps that led here. */
 export type From = { human?: boolean; chain?: number; lead?: string }
 /** Set by the team layer: the tools every thread gets for working with tasks, agents and reports. */
-export const extensions: { tools?: (t: Thread) => Tool[]; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; /** What a session is told about itself, when nobody said so at its start. */ append?: (t: Thread) => string | undefined; listening: (type: string) => boolean } = { listening: () => false }
+export const extensions: { prepareReply?: (t: Thread) => void; replied?: (t: Thread) => void; tools?: (t: Thread) => Tool[]; spent?: (usd: number) => void; plugins?: (t: Thread) => { path: string; skills: string[] }[]; /** What a session is told about itself, when nobody said so at its start. */ append?: (t: Thread) => string | undefined; listening: (type: string) => boolean } = { listening: () => false }
 
 // ---------------------------------------------------------------- trust
 const under = (p: string, r: string) => p === r || p.startsWith(r + sep)
@@ -385,13 +385,13 @@ export class Thread extends EventEmitter {
     }
     if (busy && how === 'stop') await this.stop()
     if (!busy || how === 'stop') await this.settlePay()
+    if (!this.session && from.human) extensions.prepareReply?.(this)
     if (!this.session) await this.open(!!this.driver.fileOf(this.id))
     this.push(text, images, busy && how === 'steer', from)
   }
   private push(text: string, images: string[], steer: boolean, from: From) {
     if (from.human) { this.chain = undefined; this.made = this.sides = 0 } else if (from.chain !== undefined) this.chain = from.chain
     if (!steer) { this.human = !!from.human; this.need = '' }
-    needless(this.id)
     const uuid = randomUUID()
     const texts: string[] = [], pictures = images.map(d => { const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,(.+)$/s.exec(d); if (!m) throw new Problem('Only PNG, JPEG, GIF and WebP images can be attached.'); return { type: m[1], data: m[2] } })
     if (this.outlived.length) texts.push(`<system-reminder>The program around this session was restarted. Background commands of yours outlived it and are still running, whatever a notification says about them: ${this.outlived.map(o => `${o.jobs.map(j => `"${j}"`).join(', ')} (process ${o.pids.join(', ')})`).join('; ')}. You will not be told when they end; look at their output file or process. Do not start them a second time.</system-reminder>`)
@@ -399,6 +399,8 @@ export class Thread extends EventEmitter {
     if (from.lead) texts.push(from.lead)
     if (text) texts.push(text)
     this.session!.send({ id: uuid, texts, images: pictures, steer, human: !!from.human })
+    if (from.human && !steer) extensions.replied?.(this)
+    needless(this.id)
     this.ops([['put', { id: uuid, kind: 'user', ts: Date.now(), text, images, meta: steer ? { steer: true } : undefined }]])
     this.save({}); this.set('running')
   }

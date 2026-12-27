@@ -333,21 +333,7 @@ async function begin(t: any, a: any) {
     }
     th ??= await startThread({ backend: pays, cwd, prompt: assignment(t, a, cwd, left), title: `${tag(t.id)} ${t.title}${t.sessions ? ` (${t.sessions + 1})` : ''}`, model: a.model, effort: a.effort, mode: a.mode, ...props })
     update('runs', 'id', runId, { thread_id: th.id, backend: th.used }); update('agents', 'id', a.id, { thread_id: th.id })
-    const onTurn = (r: TurnResult) => ended(l, r)
-    const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, said: 0, off: () => th!.off('turn', onTurn) }
-    th.on('turn', onTurn)
-    if (a.timeout_min > 0) {
-      // Only its own time counts, not how long it stood still for the captain.
-      let worked = 0, at = Date.now()
-      l.timer = setInterval(() => {
-        const n = Date.now(); if (th!.state !== 'waiting') worked += n - at; at = n
-        if (worked < a.timeout_min * 60_000) return
-        clearInterval(l.timer); l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th!.stop()
-      }, 1000)
-    }
-    live.set(runId, l); brake()
-    emit('run.started', `${a.name} started ${tag(t.id)} ${t.title}`, { ...facts(t), run: runId, thread: th.id }, a.id)
-    changed('runs')
+    watchRun(t, a, th, runId)
   } catch (e: any) {
     const { use, stop } = route(pays, true)
     if (!use && stop) {
@@ -360,6 +346,33 @@ async function begin(t: any, a: any) {
     setStatus(t.id, 'blocked')
     emit('run.failed', `${tag(t.id)} could not start`, { ...facts(t), run: runId, error: String(e.message ?? e) }, a.id)
   }
+}
+// A reply can arrive long after the previous turn ended, including from the session queue.
+// Only the task's current session can reopen it. Forks and side chats inherit its ids too.
+function continuation(th: Thread) {
+  if (!th.taskId || !th.agentId || runOf(th)) return
+  const t = tasks('t.id=?', th.taskId)[0]
+  if (!t || t.kind !== 'task' || t.agent_id !== th.agentId || t.project !== th.project || t.thread_id !== th.id || !['blocked', 'review', 'done'].includes(t.status)) return
+  const a = agentById(th.agentId)
+  if (a.archived || a.project !== t.project) return
+  return { t, a: t.cap ? { ...a, ...lesser(a, JSON.parse(t.cap)) } : a }
+}
+function watchRun(t: any, a: any, th: Thread, runId: number) {
+  const onTurn = (r: TurnResult) => ended(l, r)
+  const l: Live = { since: Date.now(), runId, taskId: t.id, agent: a, thread: th, made: 0, said: 0, off: () => th.off('turn', onTurn) }
+  th.on('turn', onTurn)
+  if (a.timeout_min > 0) {
+    // Only its own time counts, not how long it stood still for the captain.
+    let worked = 0, at = Date.now()
+    l.timer = setInterval(() => {
+      const n = Date.now(); if (th.state !== 'waiting') worked += n - at; at = n
+      if (worked < a.timeout_min * 60_000) return
+      clearInterval(l.timer); l.finish = { outcome: 'failed', summary: `Stopped after ${a.timeout_min} minutes, the agent's time limit.` }; void th.stop()
+    }, 1000)
+  }
+  live.set(runId, l); brake()
+  emit('run.started', `${a.name} started ${tag(t.id)} ${t.title}`, { ...facts(t), run: runId, thread: th.id }, a.id)
+  changed('runs')
 }
 function ended(l: Live, r: TurnResult) {
   run('update runs set cost=cost+?, turns=turns+?, tokens_in=tokens_in+?, tokens_out=tokens_out+? where id=?', r.cost, r.turns, r.tokensIn, r.tokensOut, l.runId)
@@ -568,6 +581,17 @@ export function startTeam() {
   }
   extensions.spent = usd => setSetting(dayKey(), setting(dayKey(), 0) + usd)
   extensions.tools = crewTools
+  extensions.prepareReply = th => {
+    const next = continuation(th)
+    if (next) Object.assign(th, { append: standing(next.a), allow: next.a.allow, budget: next.a.run_budget || undefined })
+  }
+  extensions.replied = th => {
+    const next = continuation(th); if (!next) return
+    const { t, a } = next
+    const runId = insert('runs', { task_id: t.id, agent_id: a.id, thread_id: th.id, backend: th.used, reason: 'you', started_at: Date.now() })
+    setStatus(t.id, 'running', { done_at: null })
+    watchRun(taskById(t.id), a, th, runId)
+  }
   // Runs that were under way when the service stopped go on in the same session, with their next turn.
   for (const r of all(`select * from runs where status='running'`)) {
     update('runs', 'id', r.id, { status: 'stopped', ended_at: Date.now(), outcome: 'stopped', error: `Figment${CUT_OFF}` })
