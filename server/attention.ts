@@ -6,7 +6,7 @@ import { all, one, run, update } from './db.ts'
 import { bus, changed } from './bus.ts'
 import { own, projects, setOwn } from './projects.ts'
 import { plain } from './plain.ts'
-import { needless, pendingAsks, projectOfThread, thread } from './threads.ts'
+import { needless, pendingAsks, Problem, projectOfThread, thread } from './threads.ts'
 
 const now = () => Date.now()
 // ---------------------------------------------------------------- the kinds of card
@@ -50,18 +50,16 @@ const standsStill = (t: any) => t.status === 'blocked' || (t.status === 'review'
 export function taskMoved(t: any): boolean {
   const key = `task:${t.id}`
   const a = t.agent_id ? one('select surface from agents where id=?', t.agent_id) : undefined
-  const decide = standsStill(t), was = !!one('select 1 from waits where key=? and ended_at is null', key)
+  const decide = standsStill(t)
   if (decide) waitStart(key, t.status, t.agent_id, t.project); else waitEnd(key)
-  // The reports were on the card. Once it is settled they do not come back as something to read.
-  if (was && !decide) run('update reports set read_at=? where task_id=? and read_at is null', now(), t.id)
   const result = t.status === 'done' && t.runs > 0 && t.kind === 'task' && (['you', 'a session'].includes(t.created_by) || a?.surface === 'results' || t.priority <= 1) && one('select reviewed_by from runs where id=?', t.last_run)?.reviewed_by !== 'you'
   run('update tasks set unread=?, attention_at=? where id=?', decide || result ? 1 : 0, now(), t.id)
-  if (decide) run('delete from snoozes where key=?', key)
+  run('delete from snoozes where key=?', key)
   return decide || !!result
 }
 
 export type Card = Omit<Raw, 'level' | 'kind'> & { level: 'decide' | 'read'; kind: Kind; hint: string; acts: (Act & { id: string })[] }
-type Raw = { key: string; kind: Kind; priority: number; title: string; line: string; since: number; agent: string | null; task: number | null; thread: string | null; report: number | null; ask?: any; holds: number; unread: boolean; link: string; step?: number; body?: string }
+type Raw = { key: string; kind: Kind; priority: number; title: string; line: string; since: number; agent: string | null; task: number | null; thread: string | null; report: number | null; incident?: boolean; unreadReports?: number; unreadIncidents?: number; ask?: any; holds: number; unread: boolean; link: string; step?: number; body?: string }
 const none = { priority: 2, agent: null, task: null, thread: null, report: null, holds: 0, unread: true }
 /** A side chat opens beside the conversation it belongs to. */
 const main = (id: string) => { const r = one(`select parent_id from threads where id=? and branch='side'`, id); return r?.parent_id ? `/threads/${r.parent_id}?with=${id}` : `/threads/${id}` }
@@ -79,11 +77,9 @@ export function cards(project: string): Card[] {
     if (t.status !== 'done' && !standsStill(t)) continue
     items.push({ key: `task:${t.id}`, kind: t.status, priority: t.priority, title: t.title, line: plain(t.summary || t.error || ''), since: t.attention_at || t.updated_at, agent: t.agent_id, task: t.id, thread: t.thread_id, report: null, holds: holds(t.id), unread: !!t.unread, link: `/tasks/${t.id}` })
   }
-  // A report whose task is already in the queue is read with the task.
-  const shown = new Set(items.map(i => i.task).filter(Boolean))
   for (const r of all(`select p.id, p.title, p.kind, p.created_at, p.agent_id, t.id task_id, substr(p.body,1,300) body, t.priority, t.created_by, a.surface from reports p left join tasks t on t.id=p.task_id left join agents a on a.id=p.agent_id where p.project=? and p.read_at is null`, project)) {
-    if (shown.has(r.task_id) || !(r.kind === 'incident' || !r.agent_id || r.surface === 'results' || ['you', 'a session'].includes(r.created_by) || (r.priority ?? 2) <= 1)) continue
-    items.push({ key: `report:${r.id}`, kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: plain(r.body), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, holds: 0, unread: true, link: `/reports/${r.id}` })
+    if (!(r.kind === 'incident' || !r.agent_id || r.surface === 'results' || ['you', 'a session'].includes(r.created_by) || (r.priority ?? 2) <= 1)) continue
+    items.push({ key: `report:${r.id}`, kind: 'report', priority: r.kind === 'incident' ? 0 : r.priority ?? 2, title: r.title, line: plain(r.body), since: r.created_at, agent: r.agent_id, task: r.task_id, thread: null, report: r.id, incident: r.kind === 'incident', holds: 0, unread: true, link: `/reports/${r.id}` })
   }
   for (const s of all(`select s.*, f.name, f.graph, f.started_by from steps s join flows f on f.id=s.flow_id where f.project=? and s.status='asking' and s.stale=0`, project)) {
     const node = JSON.parse(s.graph).nodes.find((n: any) => n.id === s.node)
@@ -106,8 +102,19 @@ export function queue(project: string) {
   const asleep = new Map(all('select key, until from snoozes where until>?', now()).map(s => [s.key, s.until]))
   // Decisions first; among them urgent ones, then those that hold up other work, then the longest waiting.
   const order = (i: Card) => [i.level === 'decide' ? 0 : 1, i.priority, -i.holds, i.level === 'decide' ? i.since : -i.since]
-  const awake = items.filter(i => !asleep.has(i.key)).sort((a, b) => { const x = order(a), y = order(b); for (let n = 0; n < x.length; n++) if (x[n] !== y[n]) return x[n] - y[n]; return 0 })
-  return { items: awake.map(i => ({ ...i, agent_name: i.agent ? agents.get(i.agent) ?? null : null })), snoozed: items.length - awake.length, digest: digest(project) }
+  const snoozedItems = items.filter(i => asleep.has(i.key)).map(({ key, level, kind, title, holds }) =>
+    ({ key, level, kind, title, holds, until: asleep.get(key) as number })).sort((a, b) => a.until - b.until)
+  // Only awake task cards can present reports. An ask or a deferred decision must not hide an incident.
+  const visible = items.filter(i => !asleep.has(i.key))
+  const parents = new Map(visible.filter(i => i.key.startsWith('task:')).map(i => [i.task, i]))
+  const awake = visible.filter(i => {
+    const parent = i.kind === 'report' && parents.get(i.task)
+    if (!parent) return true
+    parent.unreadReports = (parent.unreadReports ?? 0) + 1
+    if (i.incident) parent.unreadIncidents = (parent.unreadIncidents ?? 0) + 1
+    return false
+  }).sort((a, b) => { const x = order(a), y = order(b); for (let n = 0; n < x.length; n++) if (x[n] !== y[n]) return x[n] - y[n]; return 0 })
+  return { items: awake.map(i => ({ ...i, agent_name: i.agent ? agents.get(i.agent) ?? null : null })), snoozedItems, snoozed: snoozedItems.length, digest: digest(project) }
 }
 
 /** What the team settled by itself since the person last said they were caught up. */
@@ -126,11 +133,17 @@ export function digest(project: string) {
     quiet: alone.filter(r => !['review', 'journal'].includes(r.kind)).slice(0, 40).map(r => ({ run: r.id, task: r.task_id, title: r.title, agent: r.agent_id, summary: plain(r.summary, 200), outcome: r.outcome, verdict: r.verdict, at: r.ended_at })),
   }
 }
-export function markRead(keys: string[], unread = false) {
+export function markRead(keys: string[], unread = false, project?: string) {
+  if (project) for (const key of keys) {
+    const [kind, id] = key.split(':')
+    if (kind !== 'task' && kind !== 'report') continue
+    if (key !== `${kind}:${Number(id)}` || !one(`select 1 from ${kind}s where id=? and project=?`, Number(id), project))
+      throw new Problem('This item is no longer in this project.', 404)
+  }
   for (const k of keys) {
     const [kind, id] = [k.slice(0, k.indexOf(':')), k.slice(k.indexOf(':') + 1)]
-    if (kind === 'task') { run('update tasks set unread=? where id=?', unread ? 1 : 0, Number(id)); if (!unread) run('update reports set read_at=? where task_id=? and read_at is null', now(), Number(id)) }
-    if (kind === 'report') run('update reports set read_at=? where id=?', unread ? null : now(), Number(id))
+    if (kind === 'task') run('update tasks set unread=? where id=?', unread ? 1 : 0, Number(id))
+    if (kind === 'report') run('update reports set read_at=? where id=? and read_at is ' + (unread ? 'not null' : 'null'), unread ? null : now(), Number(id))
     if (kind === 'flow') run('update flows set unread=? where id=?', unread ? 1 : 0, Number(id))
     if (kind === 'message') run(`update deliveries set read_at=? where reader='you' and message_id=?`, unread ? null : now(), Number(id))
     if (kind === 'needs' && !unread) needless(id.split(':')[0])
@@ -138,7 +151,25 @@ export function markRead(keys: string[], unread = false) {
   }
   changed('attention', 'tasks', 'reports', 'threads', 'messages', 'flows')
 }
-export function snooze(key: string, minutes: number) { run('insert into snoozes(key, until) values(?,?) on conflict(key) do update set until=excluded.until', key, now() + Math.max(5, Math.min(minutes, 20_160)) * 60_000); changed('attention') }
+export function snooze(project: string, key: string, body: { minutes?: number; until?: number }) {
+  if (!cards(project).some(c => c.key === key)) throw new Problem('This card is no longer waiting.', 409)
+  const start = now(), minute = 60_000
+  const until = body.until ?? start + Math.round(Math.max(5, Math.min(Number(body.minutes ?? 60), 20_160)) * minute)
+  if (!Number.isSafeInteger(until) || until < start + 5 * minute || until > start + 20_160 * minute)
+    throw new Problem('Choose a time between five minutes and two weeks from now.')
+  run('insert into snoozes(key, until) values(?,?) on conflict(key) do update set until=excluded.until', key, until)
+  changed('attention')
+  return { key, until }
+}
+
+export function unsnooze(project: string, key: string, until: number) {
+  const current = one('select until from snoozes where key=? and until>?', key, now())
+  if (!current || !cards(project).some(c => c.key === key)) return { restored: false }
+  if (current.until !== until) throw new Problem('The return time changed. Check the new time.', 409)
+  run('delete from snoozes where key=? and until=?', key, until)
+  changed('attention')
+  return { restored: true }
+}
 export function caughtUp(project: string) { setOwn(project, 'caught_up', now()); changed('attention') }
 
 export function startAttention() {

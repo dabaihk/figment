@@ -126,7 +126,9 @@ A task is the unit of work. The unit of what passes between the crew and you is 
 | `needs` | A conversation that ended with something for you | Answer, settled | You write there, or archive it |
 | `done`, `report`, `flow`, `message` | Results and messages | Read | You open or answer it |
 
-The steps are the same for all: it **appears**, may be **snoozed**, and is **settled** by you or **withdrawn** because what it stood for moved on. There is nothing to archive or delete: the record behind it stays where it belongs, on the task, the proposal, the run or the conversation, with your decision and note. The reports of a task are settled with its card.
+The steps are the same for all: it **appears**, may be **snoozed**, and is **settled** by you or **withdrawn** because what it stood for moved on. There is nothing to archive or delete: the record behind it stays where it belongs, on the task, the proposal, the run or the conversation, with your decision and note. An awake review, blocked or finished card groups its eligible reports by run. Each report has its own read receipt. Previewing it, settling the task and handing work on leave that receipt alone. Opening the full report or explicitly marking it read acknowledges it. An eligible unread report appears on its own when the parent leaves the queue or is snoozed.
+
+The Bridge lists snoozed cards that still exist in the project. Both Undo and Bring back now match the saved deadline so a stale tab cannot cancel a later snooze. The server recomputes dependencies when the card returns.
 
 `GET /api/attention` sends each card with its `acts`, and `POST /api/attention/settle` takes `{ "key": …, "act": …, "note": … }`. The page draws the buttons from that, so a tab that is older than the server can still settle a kind it does not know. Such a tab also says that it is old.
 

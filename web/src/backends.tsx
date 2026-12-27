@@ -1,7 +1,8 @@
 // The ways to pay: the login or a key for each program. What a page may offer, what a run used, and the settings of all four.
 import { useState } from 'react'
 import * as L from 'lucide-react'
-import { api, attempt, usd, useApi } from './store.ts'
+import { readiness } from './readiness.ts'
+import { api, attempt, go, usd, useApi } from './store.ts'
 import { Button, confirm, Select, Switch, useAppState, type AppState } from './ui.tsx'
 
 export type Backend = { id: string; name: string; program: 'claude' | 'codex'; enabled: boolean; cap: number; fallback: string; standard: boolean }
@@ -17,6 +18,29 @@ export const choices = (s: AppState, now?: string): [string, string][] => s.back
   .map(b => [b.id, b.id === 'claude' ? 'Claude' : b.id === 'codex' ? 'Codex' : `${b.program === 'codex' ? 'Codex' : 'Claude'} with the ${b.name}, billed by token`])
 /** Whether Claude can start at all, so that nobody is asked to sign in who works with a key. */
 export const claudeReady = (s: AppState) => !!s.account?.signedIn || s.backends.some(b => b.id === 'claude-api' && b.enabled)
+export function ProviderNotice({ agent }: { agent?: { name: string; backend: string } }) {
+  const s = useAppState(), { data } = useApi<Way[]>('/api/backends', ['account', 'settings', 'runs'])
+  if (!s || !data) return null
+  const want = agent?.backend || standardOf(s)
+  const { available, selected, fallback, checking } = readiness(s, data, want)
+  if (selected && available.includes(selected)) return null
+  const setup = (label: string) => <Button small onClick={() => go('/settings')}>{label}</Button>
+  if (agent) {
+    if (!available.length || (checking && want === 'codex')) return null
+    const name = isCodex(want) ? 'Codex' : 'Claude'
+    return <div className="row wrap muted">{agent.name} uses {payName(want)}. {selected?.stop?.why}
+      {fallback ? `The ${payName(fallback.id)} takes over.` : setup(`Set up ${name}`)}</div>
+  }
+  const way = available[0]
+  if (!way && checking) return <p role="status">Checking Codex…</p>
+  if (!way) {
+    const stop = selected?.stop ?? data.find(w => w.enabled && w.stop)?.stop
+    return <div className="row wrap">{stop?.why}{setup(stop && ['cap', 'held', 'limit'].includes(stop.kind) ? 'Review limits' : 'Configure a provider')}</div>
+  }
+  const program = way.program === 'codex' ? 'Codex' : 'Claude'
+  return <div className="row wrap"><b>{program} ready</b><Button small onClick={() => go(`/threads?backend=${way.id}`)}>Start a {program} session</Button></div>
+}
+
 /** Billed dollars and estimates are never one figure. */
 export function dollars(cost: number, billed: number) {
   const rest = cost - billed

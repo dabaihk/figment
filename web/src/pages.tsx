@@ -32,13 +32,13 @@ export function Journal() {
 export function Reports() {
   const list = useApi<any[]>('/api/reports', ['reports']).data, agents = useAgents(), [q, set] = useState('')
   if (!list || !agents) return <Loading />
-  const show = list.filter(r => `${r.title} ${r.excerpt}`.toLowerCase().includes(q.toLowerCase())), unread = list.filter(r => !r.read_at)
+  const show = list.filter(r => `${r.title} ${r.excerpt}`.toLowerCase().includes(q.toLowerCase())), unread = show.filter(r => !r.read_at)
   return <div className="page"><Head title={say.reports} sub="What the crew wrote for you to read."><LogTabs on="reports" />{unread.length > 0 && <Button icon={L.CheckCheck} onClick={() => attempt(() => api('POST', '/api/attention/read', { keys: unread.map(r => `report:${r.id}`) }))}>Mark {unread.length} read</Button>}<input style={{ width: 220 }} value={q} onChange={e => set(e.target.value)} placeholder="Search reports" aria-label="Search reports" /></Head>
     <div className="card">{!show.length ? <Empty icon={L.FileText} title={q ? 'No report matches' : 'No reports yet'}>{!q && 'Agents file a report when a result is worth reading.'}</Empty> : show.map(r => { const a = agents.find(x => x.id === r.agent_id), I = KIND[r.kind] ?? L.FileText; return <Link key={r.id} to={`/reports/${r.id}`} className={`rep ${r.read_at ? '' : 'unread'}`}><span className="sq" style={r.kind === 'incident' ? { color: 'var(--bad)' } : undefined}><I size={17} /></span><div><h3>{r.title}</h3><p>{r.excerpt.replace(/[#*|`>-]+/g, ' ').replace(/\s+/g, ' ')}</p></div><div className="row muted" style={{ fontSize: 12.5, alignSelf: 'start' }}>{a && <Avatar agent={a} size={22} />}{ago(r.created_at)}</div></Link> })}</div></div>
 }
 export function ReportPage({ id }: { id: number }) {
-  const { data: r, error } = useApi<any>(`/api/reports/${id}`), agents = useAgents(), a = agents?.find(x => x.id === r?.agent_id)
-  useEffect(() => { if (r && !r.read_at) void api('POST', '/api/attention/read', { keys: [`report:${id}`] }).catch(() => {}) }, [r?.id])
+  const { data: r, error } = useApi<any>(`/api/reports/${id}`, ['reports']), agents = useAgents(), a = agents?.find(x => x.id === r?.agent_id)
+  useEffect(() => { if (!error && r?.id === id && !r.read_at) void attempt(() => api('POST', '/api/attention/read', { keys: [`report:${id}`] })) }, [r?.id, id, error])
   if (error) return <div className="page"><Empty icon={L.FileText} title="This report does not exist" action={<Button onClick={() => go('/reports')}>All reports</Button>} /></div>
   if (!r) return <Loading />
   return <div className="page" style={{ maxWidth: 820 }}><Head back={['/reports', 'Reports']} title={r.title} sub={<span className="facts">{a && <Link to={`/team/${a.id}`} className="row"><Avatar agent={a} size={20} />{a.name}</Link>}{when(r.created_at)}{r.task_id && <Link to={`/tasks/${r.task_id}`}>T-{r.task_id}</Link>}</span>}><FollowUp of={`report:${id}`} by={r.agent_id} onDone={n => go(`/tasks/${n.id}`)} /><Button kind="quiet" icon={L.Trash2} title="Delete this report" onClick={async () => { if (await confirm('Delete this report?', 'It cannot be brought back.', 'Delete')) { await attempt(() => api('DELETE', `/api/reports/${id}`)); go('/reports') } }} /></Head><Tiles metrics={r.metrics} /><Md text={r.body} /></div>

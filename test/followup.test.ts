@@ -13,7 +13,8 @@ try {
   const n = await follow(`task:${t.id}`, yuna.id, '', 'Well thought out.'), old = await task(t.id)
   check('one step accepts the work, with the note for its author', old.status === 'done' && old.runList[0].verdict === 'accepted' && old.commentList.some((c: any) => c.body === 'Well thought out.'), old)
   check('and gives another agent all of it', n.agent_id === yuna.id && n.parent_id === t.id && n.title === 'Carry out: Plan the header' && n.brief.includes('No errors') && n.brief.includes('All pages answer') && n.brief.includes('Library | 200'), n)
-  check('the card is gone', !(await queue()).some(i => i.task === t.id))
+  const remaining = (await queue()).filter(i => i.task === t.id)
+  check('the task is settled but its report is still unread', remaining.length === 1 && remaining[0].key === `report:${r.reportList[0].id}` && !old.reportList[0].read_at, remaining)
   const m = await status(n.id, 'review'); check('the result comes back for review', (await queue()).some(i => i.key === `task:${n.id}` && i.level === 'decide')); check('the other agent works in a session of its own', m.runList[0].thread_id !== r.runList[0].thread_id)
   // a question to the same agent
   await idle(); const q = await follow(`task:${n.id}`, yuna.id, 'Which page is the slowest?\nOne line will do.'), a = await status(q.id, 'review')

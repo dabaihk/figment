@@ -38,7 +38,7 @@ try {
   check('a failure is a decision for me', q2.items.find((i: any) => i.task === t2.id)?.level === 'decide', q2.items)
   await api('POST', '/api/attention/read', { keys: [`task:${t4.id}`] }); await api('POST', '/api/attention/snooze', { key: `task:${t2.id}`, minutes: 60 })
   const q3 = await api('GET', '/api/attention')
-  check('read and snoozed items leave the queue', !q3.items.some((i: any) => [t4.id, t2.id].includes(i.task)) && q3.snoozed === 1, q3.items)
+  check('read and snoozed items leave the queue', !q3.items.some((i: any) => [`task:${t4.id}`, `task:${t2.id}`].includes(i.key)) && q3.snoozed === 1, q3.items)
   check('time spent waiting for me is counted', q3.digest.waits >= 2 && q3.digest.waited > 0, q3.digest)
 
   const t5 = await api('POST', '/api/tasks', { title: 'Delegate', brief: 'This one hands work on.', agent_id: lead.id })
