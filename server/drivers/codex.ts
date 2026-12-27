@@ -19,21 +19,24 @@ const CLIP = 30_000, HOUR = 3_600_000
 const clip = (t: string) => t.length > CLIP ? { result: t.slice(0, CLIP), clipped: true } : { result: t }
 
 // ---------------------------------------------------------------- limits
-const WORK = 'figment', LOOK = 'figment-look'
-type Limits = { approvalPolicy: ApprovalPolicy; permissions: typeof WORK | typeof LOOK }
+/** `OPEN` has the network, and with it the local services of the server: Codex has one switch for both. An approved command keeps the
+ *  network of its profile, so where every command is asked for it has to be open too, or a yes would be worth nothing. In acceptEdits
+ *  commands run unasked: there it is closed, and Codex asks to open it for one command. */
+const OPEN = 'figment-open', WORK = 'figment', LOOK = 'figment-look'
+type Limits = { approvalPolicy: ApprovalPolicy; approvalsReviewer: 'user' | 'auto_review'; permissions: typeof OPEN | typeof WORK | typeof LOOK }
 const LIMITS: Record<Mode, Limits> = {
-  default: { approvalPolicy: 'untrusted', permissions: WORK }, acceptEdits: { approvalPolicy: 'on-request', permissions: WORK },
-  plan: { approvalPolicy: 'never', permissions: LOOK }, auto: { approvalPolicy: 'on-request', permissions: WORK }, dontAsk: { approvalPolicy: 'never', permissions: WORK },
+  default: { approvalPolicy: 'untrusted', approvalsReviewer: 'user', permissions: OPEN }, acceptEdits: { approvalPolicy: 'on-request', approvalsReviewer: 'user', permissions: WORK },
+  plan: { approvalPolicy: 'never', approvalsReviewer: 'user', permissions: LOOK }, auto: { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review', permissions: OPEN }, dontAsk: { approvalPolicy: 'never', approvalsReviewer: 'user', permissions: OPEN },
 }
 /** What is different from what was asked for. Empty when Codex does as it was told. */
 export function differs(want: Limits, got: Omit<ThreadSettings, 'model' | 'effort'>) {
   const type = want.permissions === LOOK ? 'readOnly' : 'workspaceWrite'
   return [
     got.approvalPolicy !== want.approvalPolicy && `approval policy ${JSON.stringify(got.approvalPolicy)} instead of ${want.approvalPolicy}`,
-    got.approvalsReviewer !== 'user' && `approvals go to ${got.approvalsReviewer}`,
+    got.approvalsReviewer !== want.approvalsReviewer && `approvals go to ${got.approvalsReviewer} instead of ${want.approvalsReviewer}`,
     got.activePermissionProfile?.id !== want.permissions && `permission profile ${got.activePermissionProfile?.id ?? 'none'} instead of ${want.permissions}`,
     got.sandboxPolicy?.type !== type && `sandbox ${got.sandboxPolicy?.type ?? 'none'} instead of ${type}`,
-    got.sandboxPolicy?.networkAccess && 'the network is open',
+    !!got.sandboxPolicy?.networkAccess !== (want.permissions === OPEN) && `the network is ${got.sandboxPolicy?.networkAccess ? 'open' : 'closed'}`,
   ].filter(Boolean).join(', ')
 }
 const pattern = (path: string) => new RegExp(`^${path.split('*').map(s => s.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*')}(/|$)`)
@@ -77,19 +80,19 @@ export function gitRules(cwd: string): Record<string, 'read' | 'write'> {
 }
 /** The settings of one thread. They are given anew each time it is opened: Codex does not keep the profiles. */
 function overrides(cwd: string, trusted: boolean, profile: Limits['permissions'], paid = false) {
-  const closed = rules(), level = trusted ? 'trusted' : 'untrusted', tops = [resolve(cwd), real(cwd), git(cwd, '--show-toplevel'), dirname(git(cwd, '--git-common-dir') || join(cwd, 'x'))]
+  const closed = rules(), work = { extends: ':workspace', filesystem: { glob_scan_max_depth: 6, ...gitRules(cwd), ...closed } }, level = trusted ? 'trusted' : 'untrusted', tops = [resolve(cwd), real(cwd), git(cwd, '--show-toplevel'), dirname(git(cwd, '--git-common-dir') || join(cwd, 'x'))]
   return {
     // Also named here: with a ChatGPT login Codex reads these settings anew before a request, without what else the thread was opened with,
     // and refuses profiles of which none is chosen (openai/codex issue 70892). What a turn may do still comes from the thread.
     default_permissions: profile,
-    permissions: { [WORK]: { extends: ':workspace', filesystem: { glob_scan_max_depth: 6, ...gitRules(cwd), ...closed } }, [LOOK]: { extends: ':read-only', filesystem: { glob_scan_max_depth: 6, ...closed } } },
+    permissions: { [OPEN]: { ...work, network: { enabled: true } }, [WORK]: work, [LOOK]: { extends: ':read-only', filesystem: { glob_scan_max_depth: 6, ...closed } } },
     // Without a word on it Codex runs what a repository brings, and writes down that it is trusted.
     projects: Object.fromEntries(tops.filter(Boolean).map(p => [p, { trust_level: level }])),
     ...(config.codexTestApi ? { model_providers: { fake: { name: 'fake', base_url: config.codexTestApi, wire_api: 'responses', request_max_retries: 0, stream_max_retries: 0, supports_websockets: false, ...(paid ? { requires_openai_auth: true } : {}) } } } : {}),
   }
 }
 const terms = (o: { cwd: string; trusted: boolean; mode: Mode; model?: string; access?: Setup['access'] }) => ({
-  cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted, LIMITS[o.mode].permissions, o.access?.billed), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
+  cwd: o.cwd, ...LIMITS[o.mode], config: overrides(o.cwd, o.trusted, LIMITS[o.mode].permissions, o.access?.billed), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
 })
 const privateAt = (at: string) => PRIVATE.find(p => pattern(p.path).test(at) || pattern(real(p.path)).test(at))
 /** Where a file would really be written, also one that is not there yet, behind any links on the way. */
@@ -112,6 +115,8 @@ function mayOpen(cwd: string) {
 /** What Codex would add by itself: plugins, which it also fetches from the internet at every start, and the apps connected to the
  *  ChatGPT account. Both would act outside of the sandbox. */
 const OFF = ['plugins', 'remote_plugin', 'apps']
+/** Lets the model ask for the network for one command. Not in the settings of a thread: `features` there replaces the whole table and brings back what is off. */
+const ON = ['exec_permission_approvals']
 type Asked = { id: number | string; method: string; params: any }
 class Refused extends Error {}
 export class Server {
@@ -119,7 +124,7 @@ export class Server {
   private p: ReturnType<typeof launch>
   said = ''; gone = false; ended: Promise<void>
   constructor(thread: string, cwd: string, heard: { note: (method: string, params: any) => void; asked: (a: Asked) => void }, /** A key is held in memory by this process alone. Otherwise Codex would write it over the ChatGPT login in its home. */ keyed = false) {
-    this.p = launch(thread, { command: config.codexPath, args: [...(keyed ? ['-c', 'cli_auth_credentials_store="ephemeral"'] : []), ...OFF.flatMap(f => ['--disable', f]), 'app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome }) }, d => this.log(d))
+    this.p = launch(thread, { command: config.codexPath, args: [...(keyed ? ['-c', 'cli_auth_credentials_store="ephemeral"'] : []), ...OFF.flatMap(f => ['--disable', f]), ...ON.flatMap(f => ['--enable', f]), 'app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome, /* Its private socket does not answer from inside a sandbox, the bus does. */ SYSTEMCTL_FORCE_BUS: '1' }) }, d => this.log(d))
     this.p.stdin.on('error', () => {})
     this.p.stdout.setEncoding('utf8').on('data', (d: string) => {
       const lines = (this.rest + d).split('\n'); this.rest = lines.pop()!
@@ -219,8 +224,13 @@ function show(i: ThreadItem, turn: string, done: boolean): Item | undefined {
 const REASONS: Record<string, Reason> = { usageLimitExceeded: 'limit', apiKeySpendLimitExceeded: 'limit', projectSpendLimitExceeded: 'limit', organizationSpendLimitExceeded: 'limit', unauthorized: 'signin', contextWindowExceeded: 'context', serverOverloaded: 'overloaded', rateLimitExceeded: 'overloaded', sandboxError: 'sandbox' }
 /** A refused key comes as a plain 401 from the API, without a name of its own. */
 const reasonOf = (e: TurnError | null | undefined) => { const k = e?.codexErrorInfo; if (/unexpected status 401\b/.test(e?.message ?? '') || (k && typeof k === 'object' && Object.values(k).some((v: any) => v?.httpStatusCode === 401))) return 'signin'; return k ? REASONS[typeof k === 'string' ? k : Object.keys(k)[0]] : undefined }
-const LEAVES = 'It asks to leave the sandbox. If you allow it, it can write anywhere on this server except in the private folders, also where this session otherwise may only read.'
-const MAY_LEAVE = 'Codex does not say whether this one stays in the sandbox. If it does not, it can write anywhere on this server except in the private folders.'
+type Rights = { network?: { enabled?: boolean | null } | null; fileSystem?: { entries?: { path: any; access: string }[] | null } | null }
+const rights = (r: Rights) => [r.network?.enabled && 'the network', ...(r.fileSystem?.entries ?? []).map(e => `${e.access} ${e.path.path ?? e.path.pattern ?? JSON.stringify(e.path)}`)].filter(Boolean).join(', ')
+/** Codex describes `require_escalated` as leaving the sandbox, but with closed folders the network stays as it is. */
+const NETWORK = 'If a command fails because the network, a local port or systemd is closed to it, run it again with sandbox_permissions "with_additional_permissions" and additional_permissions {"network":{"enabled":true}}. "require_escalated" lets it write elsewhere but does not open the network. If that is refused as well, do not try again: say what you could not do.'
+const WRITES = 'it can write anywhere on this server except in the private folders, also where this session otherwise may only read.'
+const REACHES = 'It has the network, local ports and the services of this server, such as systemd. Through those a command can do anything here, also read the private folders.'
+const SHUT = 'The network, local ports and systemd stay closed to it, also after a yes.'
 
 /** The windows of a plan, by their length: there is no fixed set of them. */
 export const limitsOf = (r: RateLimits) => [r.primary, r.secondary].flatMap(w => w ? [{ name: `${w.windowDurationMins ?? 0}m`, info: { usedPercent: w.usedPercent, minutes: w.windowDurationMins, resetsAt: w.resetsAt, plan: r.planType, credits: r.credits, reached: r.rateLimitReachedType, spendControl: r.spendControlReached } }] : [])
@@ -230,7 +240,7 @@ const when = (seconds: number) => new Date(seconds * 1000).toLocaleString('en-GB
 // ---------------------------------------------------------------- a session
 class CodexSession implements Session {
   ended: Promise<void>
-  private server: Server; private s: Setup; private on: (e: Event) => void; private want: Limits
+  private server: Server; private s: Setup; private on: (e: Event) => void; private want: Limits; /** What the turn under way began with: it keeps that when the mode changes. */ private under: Limits
   private thread = ''; private failure = ''; private closed = false
   private tools: Tool[]
   private ready: Promise<void>; private last: Promise<unknown>
@@ -245,7 +255,7 @@ class CodexSession implements Session {
   private full?: number; private bought = false; private retries = 0; private changing = 0; private settings?: ThreadSettings
 
   constructor(s: Setup, on: (e: Event) => void) {
-    this.s = s; this.on = on; this.want = LIMITS[s.mode]
+    this.s = s; this.on = on; this.want = this.under = LIMITS[s.mode]
     this.tools = [...s.tools, this.asking()]
     this.server = new Server(s.id, s.cwd, { note: (m, p) => this.hear(m, p), asked: a => this.asked(a) }, s.access.billed)
     this.ended = this.server.ended.then(() => {
@@ -270,7 +280,7 @@ class CodexSession implements Session {
     if (!paid && account && account.type !== 'chatgpt') throw new Error('Stopped: Codex would use an API key here, billed per token, although this session is for the ChatGPT login. Sign in with ChatGPT under Settings.')
     if (!paid && unread && !config.codexTestApi) throw new Error(`Codex could not check its ChatGPT login: ${unread}`)
     if (!paid && !account && !config.codexTestApi) throw new Error('Codex is not signed in. Sign in with ChatGPT under Settings.')
-    const common = { ...terms(s), developerInstructions: s.append || undefined }, resume = s.resume && !!s.native
+    const common = { ...terms(s), developerInstructions: [s.append, NETWORK].filter(Boolean).join('\n\n') }, resume = s.resume && !!s.native
     const o = resume
       ? await opened(this.server, 'thread/resume', { threadId: s.native, excludeTurns: true, ...common }, this.want)
       : await opened(this.server, 'thread/start', { ...common, dynamicTools: [{ type: 'namespace', name: 'crew', description: 'Tools of Figment, the system you work in.', tools: this.tools.map(t => ({ type: 'function', name: t.name, description: t.description.replaceAll('AskUserQuestion', 'ask_question'), inputSchema: schema(t) })) }] }, this.want)
@@ -322,7 +332,7 @@ class CodexSession implements Session {
     const usual = this.models.find(m => m.isDefault), patch: Record<string, unknown> = {}
     if (p.model !== undefined) patch.model = p.model || this.standard.model || usual?.model
     if (p.effort !== undefined) patch.effort = p.effort || this.standard.effort || usual?.defaultReasoningEffort
-    if (p.mode) { this.want = LIMITS[p.mode]; Object.assign(patch, this.want, { approvalsReviewer: 'user' }) }
+    if (p.mode) { this.want = LIMITS[p.mode]; Object.assign(patch, this.want) }
     if (patch.model && this.s.access.billed) this.priced(String(patch.model))
     this.changing++
     try { await this.server.ask('thread/settings/update', { threadId: this.thread, ...patch }); if (patch.model) this.model = String(patch.model) }
@@ -352,13 +362,14 @@ class CodexSession implements Session {
     // Agents that Codex starts by itself are threads of their own.
     if (p.threadId && this.thread && p.threadId !== this.thread) return
     switch (method) {
-      case 'turn/started': this.turn = p.turn.id; this.answer = ''; this.steps = 0; this.begun.splice(0).forEach(f => f()); return this.on({ type: 'working', fresh: true })
+      case 'turn/started': this.turn = p.turn.id; this.under = this.want; this.answer = ''; this.steps = 0; this.begun.splice(0).forEach(f => f()); return this.on({ type: 'working', fresh: true })
       case 'item/started': case 'item/completed': return this.item(p.item, p.turnId, method === 'item/completed')
       case 'item/agentMessage/delta': return this.on({ type: 'items', ops: [['delta', `${p.turnId}:${p.itemId}`, p.delta, 'text']] })
       case 'item/reasoning/summaryTextDelta': case 'item/reasoning/textDelta': return this.on({ type: 'items', ops: [['delta', `${p.turnId}:${p.itemId}`, p.delta, 'thinking']] })
       case 'thread/tokenUsage/updated': return this.count(p.tokenUsage, p.turnId)
       case 'account/rateLimits/updated': return this.limits(p.rateLimits)
       case 'thread/settings/updated': this.settings = p.threadSettings; return this.compare()
+      case 'item/autoApprovalReview/completed': if (p.review.status !== 'approved' && p.review.status !== 'aborted') this.tell(`Refused by the automatic review of Codex: ${p.review.rationale || p.review.status}`, 'info'); return
       case 'serverRequest/resolved': return this.asks.get(String(p.requestId))?.abort()
       case 'turn/completed': return this.finish(p.turn)
       case 'error':
@@ -420,25 +431,37 @@ class CodexSession implements Session {
     const stop = new AbortController(); this.asks.set(String(id), stop)
     return new Promise<Answer>(done => this.on({ type: 'ask', question: { ...q, signal: stop.signal }, answer: a => { this.asks.delete(String(id)); done(a) } }))
   }
+  /** The turn under way may still ask although the mode has changed since. In a mode that never asks this is a no. */
+  private never() {
+    if (this.want.approvalPolicy !== 'never') return false
+    this.tell('Refused without asking: this mode does not ask.', 'info'); return true
+  }
   private asked({ id, method, params: p }: Asked) {
     const { server } = this, late = this.closed || (p.threadId && this.thread && p.threadId !== this.thread)
     const decide = (a: Answer) => server.answer(id, { decision: a.yes ? a.always ? 'acceptForSession' : 'accept' : a.interrupt ? 'cancel' : 'decline' })
     switch (method) {
       case 'item/commandExecution/requestApproval': {
         if (late) return server.answer(id, { decision: 'decline' })
+        if (this.never()) return server.answer(id, { decision: 'decline' })
         // Where every command is asked for, only a reason tells the ones that want out, and the model may leave it away.
-        const leaves = this.want.approvalPolicy !== 'untrusted' || !!p.reason || !!p.additionalPermissions
-        return void this.card(id, { kind: 'permission', tool: 'Bash', input: { command: plain(p.command ?? ''), cwd: p.cwd }, title: leaves ? 'Run outside the sandbox?' : undefined, description: leaves ? LEAVES : MAY_LEAVE, reason: p.reason ?? undefined, canAlways: true }).then(decide)
+        const more = p.additionalPermissions, leaves = !more && (this.under.approvalPolicy !== 'untrusted' || !!p.reason), open = this.under.permissions === OPEN || !!more?.network?.enabled
+        const what = more ? `It asks for more than this session has: ${rights(more)}.` : leaves ? `It asks to leave the sandbox. If you allow it, ${WRITES}` : `Codex does not say whether this one stays in the sandbox. If it does not, ${WRITES}`
+        return void this.card(id, { kind: 'permission', tool: 'Bash', input: { command: plain(p.command ?? ''), cwd: p.cwd }, title: more ? more.network?.enabled && !more.fileSystem ? 'Open the network for this command?' : 'Give this command more rights?' : leaves ? 'Run outside the sandbox?' : undefined, description: `${what} ${open ? REACHES : SHUT}`, reason: p.reason ?? undefined, canAlways: true }).then(decide)
       }
       case 'item/fileChange/requestApproval': {
         if (late) return server.answer(id, { decision: 'decline' })
+        if (this.never()) return server.answer(id, { decision: 'decline' })
         const i = this.items.get(p.itemId), changes = i?.type === 'fileChange' ? i.changes : [], input = patch(changes)
         const hit = hits(this.s.cwd, [...changes.flatMap(c => c.kind.type === 'update' && c.kind.move_path ? [c.path, c.kind.move_path] : [c.path]), ...(p.grantRoot ? [p.grantRoot] : [])]) ?? (p.grantRoot && holds(p.grantRoot))
         // Without the change itself nobody could tell what they allow.
         if (hit || !changes.length) { this.tell(hit ? `Refused without asking: ${hit} is private to this server.` : 'Refused: Codex did not say what it wanted to change.'); return server.answer(id, { decision: 'decline' }) }
         return void this.card(id, { kind: 'permission', tool: 'Patch', input, title: input.files.length === 1 ? 'Change this file?' : `Change these ${input.files.length} files?`, description: p.grantRoot ? `It asks to write anywhere in ${p.grantRoot} for the rest of the session.` : undefined, reason: p.reason ?? undefined, canAlways: true }).then(decide)
       }
-      case 'item/permissions/requestApproval': return server.answer(id, { permissions: {}, scope: 'turn' })
+      case 'item/permissions/requestApproval': {
+        if (late || this.never()) return server.answer(id, { permissions: {}, scope: 'turn' })
+        return void this.card(id, { kind: 'permission', tool: 'Permissions', input: p.permissions, title: 'Give this session more rights?', description: `It asks for: ${rights(p.permissions)}.${p.permissions.network?.enabled ? ` ${REACHES}` : ''}`, reason: p.reason ?? undefined, canAlways: true })
+          .then(a => server.answer(id, { permissions: a.yes ? Object.fromEntries(Object.entries(p.permissions).filter(([, v]) => v)) : {}, scope: a.yes && a.always ? 'session' : 'turn' }))
+      }
       case 'mcpServer/elicitation/request': return server.answer(id, { action: 'decline', content: null, _meta: null })
       case 'item/tool/requestUserInput': {
         if (late) return server.answer(id, { answers: {} })

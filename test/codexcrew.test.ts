@@ -40,7 +40,7 @@ async function work() {
   check('a Codex agent takes a task, commits in its worktree and hands in', execFileSync('git', ['-C', t.worktree, 'log', '-1', '--format=%s']).toString().trim() === 'Made by Codex' && t.runList[0].summary === 'Finished with Codex.' && backendOf(t.thread_id) === 'codex' && t.runList[0].backend === 'codex', t.runList)
   check('a Claude agent reviews it', t.runList[0].verdict === 'accepted' && t.runList[0].reviewed_by === 'Claudia', t.runList[0])
   check('a side chat splits off and comes back', rows(`select backend from threads where branch='side' and parent_id=?`, t.thread_id)[0]?.backend === 'codex' && !asked('"success":false'))
-  check('it is told about its sandbox', JSON.stringify(openai.requests).includes('not even to 127.0.0.1'))
+  check('it is told about its sandbox', JSON.stringify(openai.requests).includes('You work in a sandbox. ') && JSON.stringify(openai.requests).includes('systemctl'))
   const boss = await codexer('Coda'), claude = await agent('Clara', { review: 'lead', reports_to: boss.id }), back = await get(await give(claude, 'Check the site.'), 'done')
   check('and a Codex agent reviews Claude', back.runList[0].reviewed_by === 'Coda' && back.runList[0].score === 80 && back.runList[0].backend === 'claude', back.runList[0])
   const use = rows('select * from usage where run_id in (?, ?)', t.runList[0].id, back.runList[0].id), own = use.filter(u => u.backend === 'codex'), x = own.find(u => u.thread_id === t.thread_id), c = use.find(u => u.backend === 'claude')
@@ -84,7 +84,7 @@ async function rules() {
   set('limits:codex', { a: { at, usedPercent: 100, resetsAt: s - 5 }, b: { at, usedPercent: 40, resetsAt: s + 50 } }); check('a window that has passed does not count', outUntil('codex') === 0)
   const until = ranOut('codex'); check('without a reset time it tries again after half an hour', Math.abs(until - at - 1_800_000) < 5000 && outUntil('codex') === until); await new Promise(r => setTimeout(r, 5)); tryAgain('codex'); check('or when the captain says so', outUntil('codex') === 0)
   check('a model without a price counts as the dearest', dollars('unheard-of', { inputTokens: 1e5, cachedInputTokens: 0, outputTokens: 1e5 }) === Math.max(...Object.keys(PRICES).map(m => dollars(m, { inputTokens: 1e5, cachedInputTokens: 0, outputTokens: 1e5 }))))
-  const cx = { mode: 'dontAsk', allow: [], backend: 'codex' }, cl = { mode: 'dontAsk', allow: [] }; check('Codex may do more unasked than its mode says of Claude', outranks(cx, { mode: 'acceptEdits', allow: [] }) && !outranks({ mode: 'auto', allow: [], backend: 'codex' }, { mode: 'auto', allow: [] }) && lesser(cx, cl).mode === 'plan' && lesser(cl, cx).mode === 'dontAsk' && lesser({ mode: 'auto', allow: [] }, cx).mode === 'acceptEdits')
+  const cx = { mode: 'dontAsk', allow: [], backend: 'codex' }, cl = { mode: 'dontAsk', allow: [] }; check('Codex may do more unasked than its mode says of Claude', outranks(cx, { mode: 'acceptEdits', allow: [] }) && !outranks({ mode: 'auto', allow: [], backend: 'codex' }, { mode: 'auto', allow: [] }) && lesser(cx, cl).mode === 'plan' && lesser(cl, cx).mode === 'dontAsk' && lesser({ mode: 'auto', allow: [] }, cx).mode === 'auto' && outranks(cx, { mode: 'acceptEdits', allow: [], backend: 'codex' }))
 }
 /** Alone at the end: it holds up every Codex agent. */
 async function plan() {

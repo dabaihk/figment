@@ -47,7 +47,7 @@ function Sessions({ list, live }: { list: Session[]; live?: string | null }) {
     ...kids(x.id).map(k => <Link key={k.id} to={`/threads/${k.id}`} style={{ paddingLeft: 38 }}><L.GitBranch size={14} /><span className="grow">{k.title} <span className="muted">{k.branch === 'fork' ? 'fork' : k.merged_at ? 'side chat, brought back' : 'side chat'}</span></span><time>{ago(k.created_at)}</time></Link>)])}</div> : <p className="muted">It gets one when it starts.</p>}</section>
 }
 export function TaskPage({ id }: { id: number }) {
-  const { data: t, error } = useApi<Task & { runList: Run[]; commentList: any[]; reportList: any[]; children: Task[]; sessionList: Session[]; notes: { id: number; agent_id: string; text: string; author: string }[] }>(`/api/tasks/${id}`, ['tasks', 'runs']), agents = useEveryone(), [note, setNote] = useState('')
+  const { data: t, error } = useApi<Task & { runList: Run[]; commentList: any[]; reportList: any[]; children: Task[]; sessionList: Session[]; notes: { id: number; agent_id: string; text: string; author: string }[] }>(`/api/tasks/${id}`, ['tasks', 'runs', 'reports']), agents = useEveryone(), [note, setNote] = useState('')
   if (error) return <div className="page"><Empty icon={L.SquareKanban} title="This task does not exist" action={<Button onClick={() => go('/board')}>Back to the board</Button>} /></div>
   if (!t || !agents) return <Loading />
   const a = agents.find(x => x.id === t.agent_id), judge = (verdict: string) => attempt(() => api('POST', `/api/tasks/${id}/review`, { verdict, note }), verdict === 'accept' ? say.accepted : 'Sent back').then(() => setNote(''))
@@ -59,7 +59,7 @@ export function TaskPage({ id }: { id: number }) {
     <div className="doc"><div>
       {t.status === 'review' && <section className="ask" style={{ marginBottom: 20 }}><header><L.Eye size={18} /><h3>{a?.name ?? 'The agent'} says this is done. Is it?</h3></header><textarea rows={2} value={note} onChange={e => setNote(e.target.value)} placeholder="A note for the agent (needed to send it back)" aria-label="Review note" /><footer><Button kind="main" icon={L.Check} onClick={() => judge('accept')}>Accept</Button><FollowUp of={`task:${id}`} by={t.agent_id} also="accept" note={note} onDone={n => go(`/tasks/${n.id}`)} /><Button icon={L.Undo2} disabled={!note.trim()} onClick={() => judge('reject')}>Send back</Button></footer></section>}
       {t.brief ? <Md text={t.brief} /> : <p className="muted">No brief was written.</p>}{t.acceptance && <section className="sec"><header><h2>Done when</h2></header><Md text={t.acceptance} /></section>}
-      {t.reportList.length > 0 && <section className="sec"><header><h2>Reports</h2></header><div className="card feed">{t.reportList.map(r => <Link key={r.id} to={`/reports/${r.id}`}><L.FileText size={15} /><b className="grow">{r.title}</b><time>{ago(r.created_at)}</time></Link>)}</div></section>}
+      {t.reportList.length > 0 && <section className="sec"><header><h2>Reports</h2></header><div className="card feed">{t.reportList.map(r => <Link key={r.id} to={`/reports/${r.id}`}><L.FileText size={15} /><b className="grow">{r.title} · {r.run_id ? `Run #${r.run_id}` : 'Unassigned'}{!r.read_at && ' · unread'}</b><time>{ago(r.created_at)}</time></Link>)}</div></section>}
       {t.children.length > 0 && <section className="sec"><header><h2>Tasks that came out of it</h2></header><div className="card feed">{t.children.map(c => <Link key={c.id} to={`/tasks/${c.id}`}><StatusChip s={c.status} /><span className="grow">{c.title}</span></Link>)}</div></section>}
       <Sessions list={t.sessionList} live={t.status === 'running' ? t.thread_id : null} />
       {t.notes.length > 0 && <section className="sec"><header><h2>Notes for its next sessions</h2></header><div className="card feed">{t.notes.map(n => <div key={n.id}><span className="grow" style={{ whiteSpace: 'pre-wrap' }}>{n.text}<small className="muted" style={{ display: 'block' }}>{n.author}</small></span><Button small kind="quiet" icon={L.X} title="Forget this" onClick={() => attempt(() => api('DELETE', `/api/agents/${n.agent_id}/memory/${n.id}`))} /></div>)}</div></section>}
@@ -70,7 +70,7 @@ export function TaskPage({ id }: { id: number }) {
 function Comment({ id }: { id: number }) { const [v, set] = useState(''); return <div className="row" style={{ marginTop: 8 }}><input value={v} onChange={e => set(e.target.value)} placeholder="Add a comment. Agents read it on their next run." aria-label="Add a comment" onKeyDown={e => { if (e.key === 'Enter' && v.trim()) void attempt(() => api('POST', `/api/tasks/${id}/comment`, { body: v })).then(() => set('')) }} /></div> }
 
 export function TaskEditor({ id }: { id?: number }) {
-  const old = useApi<Task>(id ? `/api/tasks/${id}` : null).data, agents = useAgents(), s = useAppState()
+  const old = useApi<Task>(id ? `/api/tasks/${id}` : null, ['tasks', 'runs', 'reports']).data, agents = useAgents(), s = useAppState()
   if (!agents || !s || (id && !old)) return <Loading />
   return <TaskForm key={id ?? 'new'} old={old} agents={agents} folders={s.folders} />
 }

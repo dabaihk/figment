@@ -31,7 +31,7 @@ One person can run a whole ship, if the crew handles the routine and the captain
 
 ## Try it
 
-You need Node 22.18 or later, git, and credentials for Claude. Codex is optional: where `codex` is installed, you can also start sessions with it.
+You need Node 22.18 or later and git. Configure Claude for default work and features such as dictation. To use [Codex](docs/codex.md) alone, install `codex` on the server and choose it explicitly for sessions and agents. In Settings, sign in with ChatGPT or enable an OpenAI API key with a monthly cap. Key usage is billed by token.
 
 ```bash
 npm ci
@@ -39,7 +39,7 @@ npm run build
 npm start
 ```
 
-Then open Settings, enter an [API key of Anthropic](https://platform.claude.com/settings/keys) under "What pays for the work", give it a month cap, and switch it on. Let it be used by default, so that everything on Claude works with it. A key is billed by token; set a [spending limit](https://platform.claude.com/settings/limits) at Anthropic as well, because no file on a server is safe from a session that may run any command there.
+For Claude, open Settings, enter an [API key of Anthropic](https://platform.claude.com/settings/keys) under "What pays for the work", give it a month cap, and switch it on. Let it be used by default, so that everything on Claude works with it. A key is billed by token; set a [spending limit](https://platform.claude.com/settings/limits) at Anthropic as well, because no file on a server is safe from a session that may run any command there.
 
 You can also start Figment with `ANTHROPIC_API_KEY` set. If Claude is already signed in for your user, that login is used and the key of the environment is ignored.
 
@@ -66,10 +66,12 @@ Agents spend money while you are away. There are limits per run, per agent and p
 
 ## Good to know
 
+- **Optional usage sharing** is off until you agree on the Bridge or in Settings. The choice covers this installation. After a full day, at most once per 24 hours, Figment posts three booleans to `https://usage.dabai.uk/v1/usage` indicating whether the last day included a new personal Figment session, an agent run or a workflow start. Even an idle day counts. Reports include no IDs or user content. The receiving server sees the connection IP during delivery. The [collector](ops/usage.ts) keeps daily totals only. Stop sharing in Settings to prevent future reports. Past totals cannot be traced back to an installation.
+
 - Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text. When you stop, a small Claude model corrects misheard names and terms, which takes a moment and a little of your usage; one click undoes it. Claude Code's own dictation cannot be used here: it needs a microphone on the machine it runs on and has no interface for other programs.
 - Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
 - Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
-- With [Codex](docs/codex.md) installed on the server, you choose it when you start a session. Sign in with ChatGPT under Settings; Figment keeps that login apart from your own `~/.codex`. Codex sessions run in a sandbox without a network, and their dollars are estimates. Or enter an OpenAI key there, billed by token up to a month cap that you set. An agent can work with Codex too: choose the program in its form. Claude stays the default. Nothing changes from a plan to a key by itself: that is a switch in Settings, off at first, and each run says what paid for it. When a plan runs out, the crew's work waits for the reset and then goes on. OpenAI API keys are not supported.
+- With [Codex](docs/codex.md) installed on the server, you choose it when you start a session. Sign in with ChatGPT under Settings; Figment keeps that login apart from your own `~/.codex`. Codex sessions run in a sandbox; whether it has the network depends on the mode. Their dollars are estimates. Or enter an OpenAI key there, billed by token up to a month cap that you set. An agent can work with Codex too: choose the program in its form. Claude stays the default. Nothing changes from a plan to a key by itself: that is a switch in Settings, off at first, and each run says what paid for it. When a plan runs out, the crew's work waits for the reset and then goes on.
 - The ship's language is one file, [`web/src/voice.ts`](web/src/voice.ts). Change it there if you prefer plain words.
 - How it is built: [docs/architecture.md](docs/architecture.md). How to help: [CONTRIBUTING.md](CONTRIBUTING.md).
 

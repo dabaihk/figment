@@ -35,6 +35,8 @@ try {
   await f.api('POST', `/api/threads/${id}/configure`, { mode: 'plan' }); await say(id, w, 'run: echo two > two.txt')
   check('a change to plan mode holds, and the turn goes through', !existsSync(join(f.work, 'two.txt')) && /^Result:/.test(last(w)) && !errors(w).length, [last(w), errors(w)])
   w.close()
+  const auto = await start(`outside: touch ${join(dir, 'reviewed')}`, 'auto'); check('auto works with it, the reviewer included', existsSync(join(dir, 'reviewed')) && !errors(auto.w).length, [last(auto.w), errors(auto.w)]); auto.w.close()
+  check('the plugins and apps of the account stay off', openai.paths.length > 0 && !openai.paths.some(p => /\/mcp|plugin|connector|\/apps/.test(p)), openai.paths.filter(p => !p.endsWith('/responses')))
   const plan = await start('run: echo three > three.txt', 'plan'); check('a session that starts in plan mode may only read', !existsSync(join(f.work, 'three.txt')) && /^Result:/.test(last(plan.w)) && !errors(plan.w).length, [last(plan.w), errors(plan.w)]); plan.w.close()
 } catch (e: any) { check(`it ran to its end (${e.message})`, false) } finally { await f.stop(); openai.close() }
 process.exit(failures ? 1 : 0)

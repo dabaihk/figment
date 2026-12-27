@@ -11,9 +11,9 @@ export const programName = (p?: string) => p === 'codex' || p === 'openai-api' ?
 export const Mark = ({ of }: { of?: string }) => of === 'codex' ? <span className="chip prog" title="This session is driven by Codex">Codex</span> : null
 export const CODEX_MODES: Record<string, string> = {
   default: 'Asks before changes, and before commands that are not known to be harmless.', acceptEdits: 'Changes and commands inside the folder run unasked, in the sandbox.', plan: 'Reads only.',
-  auto: 'The same as Accept edits, for now.', dontAsk: 'Never asks, and stays in the sandbox.',
+  auto: 'Runs unasked in the sandbox. A reviewer of Codex decides what may leave it.', dontAsk: 'Never asks, and stays in the sandbox.',
 }
-export const modeHint = (mode: string) => `${CODEX_MODES[mode] ?? ''} ${mode === 'plan' || mode === 'dontAsk' ? 'There is no network.' : 'The sandbox has no network: a command that needs it asks to leave.'}`
+export const modeHint = (mode: string) => `${CODEX_MODES[mode] ?? ''} ${mode === 'plan' ? 'There is no network.' : mode === 'acceptEdits' ? 'The sandbox has no network: a command that needs it asks for it.' : mode === 'default' ? 'A command you allow has the network and the services of the server.' : 'Commands have the network and the services of the server, such as systemd. Through those they can do anything on it.'}`
 
 const span = (m: number) => m === 10080 ? 'week' : m === 1440 ? 'day' : m % 10080 === 0 ? `${m / 10080} weeks` : m % 1440 === 0 ? `${m / 1440} days` : m % 60 === 0 ? `${m / 60} hour window` : `${m} minute window`
 type Window = { usedPercent: number; minutes: number | null; resetsAt: number | null; credits: { hasCredits: boolean; unlimited: boolean; balance: string | null } | null }

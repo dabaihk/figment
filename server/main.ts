@@ -25,6 +25,7 @@ import * as help from './help.ts'
 import * as self from './self.ts'
 import * as stats from './stats.ts'
 import * as updates from './updates.ts'
+import { chooseUsage, startUsage, usage } from './usage.ts'
 import * as attention from './attention.ts'
 import { settle } from './cards.ts'
 import { followUp } from './followup.ts'
@@ -95,6 +96,11 @@ on('POST', '/api/codex/signout', async () => {
 })
 on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
+on('GET', '/api/usage-sharing', usage)
+on('PUT', '/api/usage-sharing', c => {
+  if (typeof c.body?.enabled !== 'boolean') throw new Problem('Choose whether to share usage data.')
+  return chooseUsage(c.body.enabled)
+})
 on('GET', '/api/updates', () => updates.updates())
 on('PUT', '/api/updates', c => { if (typeof c.body.automatic !== 'boolean') throw new Problem('Say whether updates install themselves.'); return updates.setAutomatic(c.body.automatic) })
 on('POST', '/api/updates/check', () => updates.check())
@@ -142,9 +148,10 @@ on('POST', '/api/attend', c => journal.attend(c.project))
 on('GET', '/api/briefing', c => journal.briefing(c.project))
 on('GET', '/api/journal', c => journal.pages(c.project, c.q.get('before') ?? undefined))
 on('POST', '/api/journal/write', c => { const why = journal.keepLog(c.project, 'you'); if (why) throw new Problem(why, 409) })
-on('POST', '/api/attention/read', c => attention.markRead((c.body.keys ?? []).map(String), !!c.body.unread))
+on('POST', '/api/attention/read', c => attention.markRead((c.body.keys ?? []).map(String), !!c.body.unread, c.project))
 on('POST', '/api/attention/settle', c => settle(c.project, String(c.body.key ?? ''), String(c.body.act ?? ''), String(c.body.note ?? '')))
-on('POST', '/api/attention/snooze', c => attention.snooze(String(c.body.key), Number(c.body.minutes) || 60))
+on('POST', '/api/attention/snooze', c => attention.snooze(c.project, String(c.body.key), c.body))
+on('POST', '/api/attention/unsnooze', c => attention.unsnooze(c.project, String(c.body.key), c.body.until))
 on('POST', '/api/follow-ups', c => followUp(String(c.body.key ?? ''), c.body))
 on('POST', '/api/attention/caught-up', c => attention.caughtUp(c.project))
 on('GET', '/api/agents', c => c.q.get('all') ? team.everyone(c.project) : team.agents(c.project))
@@ -346,6 +353,7 @@ function connect(ws: WebSocket) {
 
 await clearUp()
 faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); plugins.startPlugins(); team.startTeam(); flows.startWorkflows(); trig.startTriggers(); updates.startUpdates()
+startUsage()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)

@@ -93,3 +93,13 @@ They are in `server/onboarding.ts`: `ROLES` holds the roles, `KINDS` the kinds o
 ```
 
 Setting up a project uses it, and so do the start of a workflow and the questions Claude asks (`QuestionField`). A question can depend on an earlier answer (`when`), begin with something that follows from one (`initial`), and allow an answer of one's own (`other`). On the server, `settle` checks what came in.
+
+## Bridge attention
+
+Use the active project's `x-figment-project` header. Times are Unix milliseconds.
+
+- `GET /api/tasks/:n` includes nullable `run_id` and `read_at` on each reportList entry. Match a non-null run_id to last_run to identify current evidence.
+- `GET /api/attention` returns awake items, digest, the snoozed count and snoozedItems ordered by return time. Each deferred item includes key, level, kind, title, holds and until. Task cards can include unreadReports and unreadIncidents counts.
+- `POST /api/attention/read` accepts `{"keys":["report:17","report:18"],"unread":false}`. Only the named reports change. A task key changes the task alone.
+- `POST /api/attention/snooze` accepts a live card key and either minutes or an absolute until between five minutes and fourteen days ahead. It returns the stored key and until.
+- Send that pair to `POST /api/attention/unsnooze`. A changed deadline returns 409. An expired or resolved card returns `{"restored":false}`. Refresh attention to see the current queue.

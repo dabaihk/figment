@@ -5,6 +5,7 @@ import { ago, api, attempt, clock, go, plural, toast, until, useApi, useLocal } 
 import { Avatar, Button, Link, Select, useAppState, useMoods, type Agent, type Task } from './ui.tsx'
 import { Md } from './content.tsx'
 import { Hearing, join, Mic, useDictation } from './dictation.tsx'
+import { ProviderNotice } from './backends.tsx'
 import { stateOf, useThreads } from './threads.tsx'
 import { Schedule, type Spec } from './triggers.tsx'
 import { LEAD, posts, say } from './voice.ts'
@@ -50,6 +51,7 @@ export function OrderBox({ agents, to }: { agents: Agent[]; to?: Agent }) {
     setBusy(false); box.current?.focus()
   }
   return <div className="box order"><textarea ref={box} rows={2} value={text} aria-label={`Order for ${a.name}`} placeholder={`Tell ${a.name} what you want done`} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && !(matchMedia('(pointer:coarse)').matches && !e.ctrlKey && !e.metaKey)) { e.preventDefault(); void send() } }} /><Hearing d={d} />
+    <ProviderNotice agent={a} />
     <footer><Mic d={d} />{!to && <Select title="Who gets the order" icon={L.UserRound} value={a.id} onChange={setWho} options={able.map(x => [x.id, `${x.name}${x.role ? `, ${x.role}` : ''}`])} />}{s && <Schedule value={plan} onChange={setPlan} tz={s.timezone} optional />}<span className="grow" /><Button small kind="main" icon={L.ArrowUp} busy={busy} disabled={!text.trim() && !d.heard} onClick={send}>{say.order}</Button></footer></div>
 }
 
@@ -57,15 +59,17 @@ export function OrderBox({ agents, to }: { agents: Agent[]; to?: Agent }) {
 function AtWork({ agents, tasks, rows }: { agents: Agent[]; tasks?: Task[]; rows?: ReturnType<typeof useThreads> }) {
   const s = useAppState()!, up = tasks?.filter(t => t.status === 'ready' && t.agent_id && !(t.not_before > Date.now()) && t.depends.every(d => !tasks.some(x => x.id === d && !['done', 'canceled'].includes(x.status)))).length ?? 0
   const crew = s.live.filter(l => agents.some(a => a.id === l.agent)).map(l => ({ id: l.thread, a: agents.find(a => a.id === l.agent), title: tasks?.find(t => t.id === l.task)?.title ?? 'Working', who: agents.find(a => a.id === l.agent)?.name ?? '', since: l.since, waits: s.asks.some(k => k.thread === l.thread) }))
-  const own = (rows ?? []).filter(t => ['running', 'busy', 'waiting', 'starting'].includes(stateOf(t))).map(t => ({ id: t.id, a: undefined, title: t.title, who: t.external ? t.external.app.replace('the Claude ', '') : say.you, since: 0, waits: stateOf(t) === 'waiting' })), all = [...crew, ...own]
+  const own = (rows ?? []).filter(t => ['running', 'busy', 'waiting', 'starting'].includes(stateOf(t))).map(t => ({ id: t.id, a: undefined, title: t.title, who: t.external ? t.external.app.replace('the Claude ', '') : say.you, since: 0, waits: stateOf(t) === 'waiting' })), all = [...crew, ...own].sort((a, b) => Number(a.waits) - Number(b.waits))
+  const waiting = all.filter(x => x.waits).length
   if (!all.length) return null
-  return <section className="sec"><header><h2>At work now</h2><span className="muted" style={{ fontSize: 13 }}>{all.length > 1 ? `${all.length} side by side` : 'one session'}{up > 0 && `, ${plural(up, 'task')} up next`}{s.slots.low ? '. Short of memory, so nothing new starts' : s.slots.working >= s.slots.crew && up > 0 ? `. The crew takes ${s.slots.crew} at once` : ''}</span></header>
+  return <section className="sec"><header><h2>Sessions</h2><span className="muted" style={{ fontSize: 13 }}>{all.length - waiting} running · {waiting} waiting for you{up > 0 && `, ${plural(up, 'task')} up next`}{s.slots.low ? '. Short of memory, so nothing new starts' : s.slots.working >= s.slots.crew && up > 0 ? `. The crew takes ${s.slots.crew} at once` : ''}</span></header>
     <div className="now">{all.map(x => <Link key={x.id} to={`/threads/${x.id}`} className={x.waits ? 'waits' : ''} style={{ '--c': x.a ? `var(--c${x.a.color % 8})` : 'var(--muted)' } as any}>{x.a ? <Avatar agent={x.a} size={34} mood={x.waits ? 'confused' : 'working'} /> : <span className="sq"><L.SquareTerminal size={16} /></span>}<span className="grow"><b className="clip">{x.title}</b><small className="clip">{x.who}{x.waits ? ' · waits for your answer' : x.since ? ` · ${ago(x.since) === 'now' ? 'just started' : ago(x.since)}` : ''}</small></span><i /></Link>)}</div></section>
 }
 
 export function CrewStatus({ agents }: { agents: Agent[] }) {
   const feel = useMoods().data, s = useAppState(), tasks = useApi<Task[]>('/api/tasks', ['tasks', 'runs']).data, rows = useThreads()?.filter(t => !t.archived && !t.agentId && (t.external || t.state !== 'rest'))
-  if (!s || !agents.length) return null
+  if (!s) return null
+  if (!agents.length) return <AtWork agents={agents} tasks={tasks} rows={rows} />
   return <><AtWork agents={agents} tasks={tasks} rows={rows} /><section className="sec"><header><h2>{say.team}</h2><Button small kind="quiet" icon={L.UsersRound} onClick={() => go('/team')}>Manage</Button></header><div className="sess">{agents.map(a => {
     const ls = s.live.filter(x => x.agent === a.id), l = ls[0], waits = ls.some(l => s.asks.some(k => k.thread === l.thread)), mine = tasks?.filter(t => t.agent_id === a.id) ?? [], t = mine.find(x => x.id === l?.task), next = mine.filter(x => x.status === 'ready').length, last = mine.filter(x => x.status === 'done').sort((x, y) => y.updated_at - x.updated_at)[0]
     return <Link key={a.id} to={`/team/${a.id}`} className={`mate ${waits ? 'waiting' : l ? 'running' : ''}`} style={{ '--c': `var(--c${a.color % 8})` } as any}><div className="row"><Avatar agent={a} size={54} state={waits ? 'waiting' : l ? 'running' : undefined} /><span className="grow" style={{ lineHeight: 1.3 }}><b className="clip" style={{ display: 'block' }}>{a.name}</b><small className="muted clip" style={{ display: 'block' }}>{a.role}</small></span></div><p className="muted clip" style={{ fontSize: 13 }}>{!a.enabled ? 'Off' : waits ? 'Waiting for you' : t ? ls.length > 1 ? `${ls.length} tasks at once` : t.title : feel && ['confused', 'worried', 'bored'].includes(feel[a.id]?.mood) ? feel[a.id].why : next ? `${plural(next, 'task')} up next` : last ? `Last: ${last.title}` : 'Standing by'}</p></Link> })}</div>
