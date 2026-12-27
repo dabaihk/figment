@@ -88,6 +88,7 @@ export function startMock(port: number) {
     const body = JSON.parse(raw || '{}')
     if (req.url.includes('count_tokens')) return json(200, { input_tokens: 1200 })
     seen.push(body); n++
+    if (/refuse the key/.test(JSON.stringify(body.messages ?? ''))) return json(401, { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } })
     const blocks = reply(body), id = `msg_mock${n}`, usage = { input_tokens: 1000, output_tokens: 200, cache_read_input_tokens: 9000, cache_creation_input_tokens: 0 }
     const stop = blocks.some(b => b.type === 'tool_use') ? 'tool_use' : 'end_turn'
     const content = blocks.map((b, i) => b.type === 'tool_use' ? { type: 'tool_use', id: `toolu_${n}_${i}`, name: b.name, input: b.input } : b.type === 'thinking' ? { type: 'thinking', thinking: b.text, signature: 'mock' } : { type: 'text', text: b.text })

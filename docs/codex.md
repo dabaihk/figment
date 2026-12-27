@@ -2,7 +2,7 @@
 
 How `server/drivers/codex.ts` drives Codex, and what was measured on the way. Measured with codex-cli 0.177.3 on Linux, as root. `app-server` is marked experimental, so check this page again after an update of Codex. The driver warns in the log when another version is installed.
 
-State: the person and the crew can use it, with a ChatGPT login. There is no API key yet.
+State: the person and the crew can use it, with a ChatGPT login or with an OpenAI key that is billed by token.
 
 ## Process and home
 
@@ -32,11 +32,21 @@ One JSON object per line. Requests `{id,method,params}`, answers `{id,result}` o
 
 ## Sign-in
 
-- Only ChatGPT. Each session asks `account/read` first: anything but `chatgpt` ends it with a plain message.
+- Each session asks `account/read` before its first turn: anything but what it should use (`chatgpt`, or `apiKey` with a key) ends it with a plain message.
 - `account/login/start` with `chatgptDeviceCode` gives an address and a code, `account/login/completed` the end, `account/login/cancel` stops it. The process for it belongs to no session and ends with the sign-in, or after 20 minutes. A restart of Figment ends it as well.
 - The code is in memory only. It goes to the page through `/api/codex`, as does the address of the account; `/api/state` has neither.
 - Without `auth.json` in the Codex home nobody is signed in, so no process is started to ask.
 - Tested with made-up answers (`test/mock-login.ts`), not yet with a real login.
+
+### With a key
+
+- The process starts as `codex -c 'cli_auth_credentials_store="ephemeral"' app-server`, and the key goes in over its input with `account/login/start` `{type: 'apiKey', apiKey}`. It is then in no file, no environment and on no command line, and `auth.json` of the ChatGPT login stays as it is, byte for byte (`test/backends.test.ts`). **Without `ephemeral` the key overwrites the login** (openai/codex issue 48465).
+- A session can go from the login to the key and back between two turns, with `thread/resume` in a new process.
+- Codex reports no dollars, so what is billed is our own sum from `server/prices.ts`. A model that has no price there cannot be used with a key.
+- `apiKeySpendLimitExceeded`, `projectSpendLimitExceeded` and `organizationSpendLimitExceeded` stop the work without a time; it is tried again after 30 minutes. `unauthorized`, or a plain status 401, which is how a refused key arrived in the test, marks the key as refused until another one is entered.
+- Limits of a plan (`account/rateLimits`) are not read in a session with a key.
+- Codex writes what the provider answers into its home, errors included. OpenAI hides the middle of a key there. Figment also takes a key out of every error before it shows or keeps it.
+- Not tried with a real key: whether the provider's errors arrive under these names, and how far our sum is from the bill.
 
 ## What the page shows
 
@@ -128,4 +138,4 @@ The list is `server/private.ts`, for both programs. For Codex:
 
 ## Tests
 
-`test/codex.test.ts`, `codex-limits`, `codex-restart`, `codexcrew` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.
+`test/codex.test.ts`, `codex-limits`, `codex-restart`, `codexcrew`, `backends` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.

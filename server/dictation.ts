@@ -1,5 +1,6 @@
 // Puts right what the browser misheard. A small model reads the spoken words beside the names that are in use here, and
 // changes only what was recognised wrongly. It has no tools and leaves no session behind.
+import { billsTo, capText, isPaid, left, paidAside, route, standard } from './backends.ts'
 import { execFile } from 'node:child_process'
 import { basename } from 'node:path'
 import { childEnv } from './config.ts'
@@ -39,7 +40,11 @@ export async function correct(project: string, said: string, cwd: string): Promi
   const stop = new AbortController(), timer = setTimeout(() => stop.abort(), PATIENCE)
   try {
     const names = [...new Set([...agents(project).map(a => a.name), projectById(project).name, ...projects().map(p => p.name), basename(cwd), await branchOf(cwd)])].filter(Boolean)
-    const text = await drivers.claude.once({ system: RULES, prompt: `Names in use: ${names.join(', ')}\nCommon terms: ${TERMS}\n\n<dictated>\n${said}\n</dictated>`, title: 'Dictation', stop })
+    const { use, stop: why } = route(standard(), false); if (!use) throw new Error(why!.why)
+    const access = await drivers.claude.prepare(isPaid(use)), bills = billsTo(use, access.billed), rest = access.billed ? left(bills) : Infinity
+    if (rest <= 0) throw new Error(capText(bills))
+    const { text, cost, model } = await drivers.claude.once({ access, budget: Number.isFinite(rest) ? rest : undefined, system: RULES, prompt: `Names in use: ${names.join(', ')}\nCommon terms: ${TERMS}\n\n<dictated>\n${said}\n</dictated>`, title: 'Dictation', stop })
+    if (access.billed) paidAside(bills, 'dictation', model, cost)
     if (text === undefined) throw new Error('no result')
     return { text: plausible(said, text) ? text : said }
   } catch (e) { console.error('dictation:', e instanceof Error ? e.message : e); throw new Problem('Claude could not check the wording. It stays as it was heard.', 502) } finally { clearTimeout(timer); busy-- }

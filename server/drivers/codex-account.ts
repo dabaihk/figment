@@ -16,7 +16,7 @@ type Flow = { server?: Server; loginId: string; url: string; code: string; timer
 let flow: Flow | undefined, failure = ''
 
 async function open(note: (method: string, params: any) => void = () => {}) {
-  await codex.prepare()
+  await codex.prepare(false)
   const s: Server = new Server('codex-account', config.codexHome, { note, asked: a => s.refuse(a.id, 'Nothing runs here.') })
   try { await Promise.race([s.greet(), new Promise((_, no) => setTimeout(() => no(new Error('Codex does not answer.')), 20_000).unref())]) } catch (e) { s.leave(0); throw e }
   return s

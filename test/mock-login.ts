@@ -19,6 +19,7 @@ const answers = {
   'account/read': () => ({ account: { in: { type: 'chatgpt', email: ${JSON.stringify(MAIL)}, planType: 'pro' }, key: { type: 'apiKey' } }[get('login')] ?? null, requiresOpenaiAuth: true }),
   'account/rateLimits/read': () => { const used = Number(get('used')), now = Math.floor(Date.now() / 1000); return { rateLimits: { primary: { usedPercent: used, windowDurationMins: 10080, resetsAt: now + 3 * 86400 }, secondary: { usedPercent: 5, windowDurationMins: 180, resetsAt: now + 3600 }, credits: { hasCredits: true, unlimited: false, balance: '12.50' }, planType: 'pro', rateLimitReachedType: null, spendControlReached: null } } },
   'account/login/start': q => {
+    if (q.type === 'apiKey') return { type: 'apiKey' } // and what account/read says stays as it is
     if (q.type !== 'chatgptDeviceCode') throw new Error('Not this way.')
     rmSync(at + '/done', { force: true })
     timer = setInterval(() => { const d = get('done'); if (!d) return; clearInterval(timer); if (d === 'yes') { writeFileSync(auth, JSON.stringify({ made_up: ${JSON.stringify(TOKEN)} })); writeFileSync(at + '/login', 'in') } say({ method: 'account/login/completed', params: { loginId: 'l1', success: d === 'yes', error: d === 'yes' ? null : 'refused ' + ${JSON.stringify(CODE)} } }) }, 100)

@@ -71,12 +71,13 @@ export function deleteWorkflow(id: string) { workflowById(id); if (one(`select 1
 // ---------------------------------------------------------------- flows
 export const flowById = (id: number) => { const f = one('select * from flows where id=?', id); if (!f) throw new Problem('That run does not exist.', 404); return f }
 const COST = 'select coalesce(sum(r.cost),0) c from runs r join tasks t on t.id=r.task_id join steps s on s.id=t.step_id where s.flow_id=?'
+const BILLED = `select coalesce(sum(u.cost),0) c from usage u join runs r on r.id=u.run_id join tasks t on t.id=r.task_id join steps s on s.id=t.step_id where u.kind='billed' and s.flow_id=?`
 const cost = (flow: number) => one<{ c: number }>(COST, flow)!.c
-export const flows = (project: string, workflow?: string | null) => all(`select id, workflow_id, name, status, started_by, error, substr(result,1,300) result, unread, created_at, ended_at, (${COST.replace('?', 'f.id')}) cost from flows f where project=? and (? is null or workflow_id=?) order by id desc limit 100`, project, workflow ?? null, workflow ?? null)
+export const flows = (project: string, workflow?: string | null) => all(`select id, workflow_id, name, status, started_by, error, substr(result,1,300) result, unread, created_at, ended_at, (${COST.replace('?', 'f.id')}) cost, (${BILLED.replace('?', 'f.id')}) billed from flows f where project=? and (? is null or workflow_id=?) order by id desc limit 100`, project, workflow ?? null, workflow ?? null)
 export function flowPage(id: number) {
   const f = flowById(id)
   if (f.unread) { update('flows', 'id', id, { unread: 0 }); changed('attention', 'flows') }
-  return { ...f, graph: read(f.graph), edges: JSON.parse(f.edges), cost: cost(id), steps: all('select s.*, t.status task_status, (select thread_id from runs r where r.task_id=t.id order by r.id desc limit 1) thread_id from steps s left join tasks t on t.id=s.task_id where s.flow_id=? order by s.id', id) }
+  return { ...f, graph: read(f.graph), edges: JSON.parse(f.edges), cost: cost(id), billed: one<{ c: number }>(BILLED, id)!.c, steps: all('select s.*, t.status task_status, (select thread_id from runs r where r.task_id=t.id order by r.id desc limit 1) thread_id from steps s left join tasks t on t.id=s.task_id where s.flow_id=? order by s.id', id) }
 }
 /** `input.text` is what it should work on; the rest answers what the start asks for. */
 export function startFlow(id: string, input: Record<string, any> = {}, by = 'you', depth = 0): number {

@@ -36,10 +36,12 @@ You need Node 22.18 or later, git, and credentials for Claude. Codex is optional
 ```bash
 npm ci
 npm run build
-ANTHROPIC_API_KEY=... npm start
+npm start
 ```
 
-If Claude is already signed in for your user, leave the key out. With both, the login is used and the key is ignored, because a key is billed per token.
+Then open Settings, enter an [API key of Anthropic](https://platform.claude.com/settings/keys) under "What pays for the work", give it a month cap, and switch it on. Let it be used by default, so that everything on Claude works with it. A key is billed by token; set a [spending limit](https://platform.claude.com/settings/limits) at Anthropic as well, because no file on a server is safe from a session that may run any command there.
+
+You can also start Figment with `ANTHROPIC_API_KEY` set. If Claude is already signed in for your user, that login is used and the key of the environment is ignored.
 
 It prints an address and a token for this run. It listens on this machine only.
 
@@ -52,7 +54,7 @@ npm ci
 sudo FIGMENT_USER=$USER FIGMENT_ROOTS=$HOME/code ops/install.sh
 ```
 
-Then open it through an SSH tunnel, or put it on the web behind Cloudflare with client certificates. [docs/deploy.md](docs/deploy.md) describes both, and every setting.
+New releases install themselves when nobody is at work; **Settings > Updates** turns that off. Then open it through an SSH tunnel, or put it on the web behind Cloudflare with client certificates. [docs/deploy.md](docs/deploy.md) describes both, and every setting.
 
 Want to change Figment itself? Run a second one, Figment², and let its crew build the first: [docs/deploy.md](docs/deploy.md#figment-figment-that-builds-figment).
 
@@ -67,7 +69,7 @@ Agents spend money while you are away. There are limits per run, per agent and p
 - Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text. When you stop, a small Claude model corrects misheard names and terms, which takes a moment and a little of your usage; one click undoes it. Claude Code's own dictation cannot be used here: it needs a microphone on the machine it runs on and has no interface for other programs.
 - Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
 - Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
-- With [Codex](docs/codex.md) installed on the server, you choose it when you start a session. Sign in with ChatGPT under Settings; Figment keeps that login apart from your own `~/.codex`. Codex sessions run in a sandbox without a network, and their dollars are estimates. An agent can work with Codex too: choose the program in its form. Claude stays the default. When a plan runs out, the crew's work waits for the reset and then goes on. OpenAI API keys are not supported.
+- With [Codex](docs/codex.md) installed on the server, you choose it when you start a session. Sign in with ChatGPT under Settings; Figment keeps that login apart from your own `~/.codex`. Codex sessions run in a sandbox without a network, and their dollars are estimates. Or enter an OpenAI key there, billed by token up to a month cap that you set. An agent can work with Codex too: choose the program in its form. Claude stays the default. Nothing changes from a plan to a key by itself: that is a switch in Settings, off at first, and each run says what paid for it. When a plan runs out, the crew's work waits for the reset and then goes on. OpenAI API keys are not supported.
 - The ship's language is one file, [`web/src/voice.ts`](web/src/voice.ts). Change it there if you prefer plain words.
 - How it is built: [docs/architecture.md](docs/architecture.md). How to help: [CONTRIBUTING.md](CONTRIBUTING.md).
 

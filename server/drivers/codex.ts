@@ -8,6 +8,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { childEnv, config } from '../config.ts'
 import { launch } from '../processes.ts'
+import { keyFor, scrub } from '../keys.ts'
 import { dollars, isPriced } from '../prices.ts'
 import { PRIVATE } from '../private.ts'
 import { tool, type Tool } from '../tool.ts'
@@ -75,17 +76,17 @@ export function gitRules(cwd: string): Record<string, 'read' | 'write'> {
   return { ...Object.fromEntries(['objects', 'refs', 'logs'].map(n => [join(common, n), 'write' as const])), [own]: 'write', ...fixed(own, ['commondir', 'gitdir', 'config.worktree']) }
 }
 /** The settings of one thread. They are given anew each time it is opened: Codex does not keep the profiles. */
-function overrides(cwd: string, trusted: boolean) {
+function overrides(cwd: string, trusted: boolean, paid = false) {
   const closed = rules(), level = trusted ? 'trusted' : 'untrusted', tops = [resolve(cwd), real(cwd), git(cwd, '--show-toplevel'), dirname(git(cwd, '--git-common-dir') || join(cwd, 'x'))]
   return {
     permissions: { [WORK]: { extends: ':workspace', filesystem: { glob_scan_max_depth: 6, ...gitRules(cwd), ...closed } }, [LOOK]: { extends: ':read-only', filesystem: { glob_scan_max_depth: 6, ...closed } } },
     // Without a word on it Codex runs what a repository brings, and writes down that it is trusted.
     projects: Object.fromEntries(tops.filter(Boolean).map(p => [p, { trust_level: level }])),
-    ...(config.codexTestApi ? { model_providers: { fake: { name: 'fake', base_url: config.codexTestApi, wire_api: 'responses', request_max_retries: 0, stream_max_retries: 0, supports_websockets: false } } } : {}),
+    ...(config.codexTestApi ? { model_providers: { fake: { name: 'fake', base_url: config.codexTestApi, wire_api: 'responses', request_max_retries: 0, stream_max_retries: 0, supports_websockets: false, ...(paid ? { requires_openai_auth: true } : {}) } } } : {}),
   }
 }
-const terms = (o: { cwd: string; trusted: boolean; mode: Mode; model?: string }) => ({
-  cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
+const terms = (o: { cwd: string; trusted: boolean; mode: Mode; model?: string; access?: Setup['access'] }) => ({
+  cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted, o.access?.billed), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
 })
 const privateAt = (at: string) => PRIVATE.find(p => pattern(p.path).test(at) || pattern(real(p.path)).test(at))
 /** Where a file would really be written, also one that is not there yet, behind any links on the way. */
@@ -114,8 +115,8 @@ export class Server {
   private n = 0; private rest = ''; private waiting = new Map<number, { ok: (v: any) => void; no: (e: Error) => void }>()
   private p: ReturnType<typeof launch>
   said = ''; gone = false; ended: Promise<void>
-  constructor(thread: string, cwd: string, heard: { note: (method: string, params: any) => void; asked: (a: Asked) => void }) {
-    this.p = launch(thread, { command: config.codexPath, args: [...OFF.flatMap(f => ['--disable', f]), 'app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome }) }, d => this.log(d))
+  constructor(thread: string, cwd: string, heard: { note: (method: string, params: any) => void; asked: (a: Asked) => void }, /** A key is held in memory by this process alone. Otherwise Codex would write it over the ChatGPT login in its home. */ keyed = false) {
+    this.p = launch(thread, { command: config.codexPath, args: [...(keyed ? ['-c', 'cli_auth_credentials_store="ephemeral"'] : []), ...OFF.flatMap(f => ['--disable', f]), 'app-server'], cwd, env: childEnv({ CODEX_HOME: config.codexHome }) }, d => this.log(d))
     this.p.stdin.on('error', () => {})
     this.p.stdout.setEncoding('utf8').on('data', (d: string) => {
       const lines = (this.rest + d).split('\n'); this.rest = lines.pop()!
@@ -124,7 +125,7 @@ export class Server {
         try { m = JSON.parse(l) } catch { continue }
         if (m.method && m.id !== undefined) heard.asked(m)
         else if (m.method) heard.note(m.method, m.params ?? {})
-        else { const w = this.waiting.get(m.id); this.waiting.delete(m.id); if (m.error) w?.no(new Refused(m.error.message)); else w?.ok(m.result) }
+        else { const w = this.waiting.get(m.id); this.waiting.delete(m.id); if (m.error) w?.no(new Refused(scrub(m.error.message))); else w?.ok(m.result) }
       }
     })
     this.ended = new Promise(done => {
@@ -132,7 +133,7 @@ export class Server {
       this.p.once('close', end); this.p.once('error', e => { this.log(e.message); end() })
     })
   }
-  log(text: string) { this.said = (this.said + text).slice(-4000) }
+  log(text: string) { this.said = scrub(this.said + text).slice(-4000) }
   private write(m: any) { if (!this.gone) this.p.stdin.write(JSON.stringify(m) + '\n') }
   ask<T = any>(method: string, params: any): Promise<T> {
     if (this.gone) return Promise.reject(new Error('Codex ended.'))
@@ -213,7 +214,8 @@ function show(i: ThreadItem, turn: string, done: boolean): Item | undefined {
   }
 }
 const REASONS: Record<string, Reason> = { usageLimitExceeded: 'limit', apiKeySpendLimitExceeded: 'limit', projectSpendLimitExceeded: 'limit', organizationSpendLimitExceeded: 'limit', unauthorized: 'signin', contextWindowExceeded: 'context', serverOverloaded: 'overloaded', rateLimitExceeded: 'overloaded', sandboxError: 'sandbox' }
-const reasonOf = (e: TurnError | null | undefined) => { const k = e?.codexErrorInfo; return k ? REASONS[typeof k === 'string' ? k : Object.keys(k)[0]] : undefined }
+/** A refused key comes as a plain 401 from the API, without a name of its own. */
+const reasonOf = (e: TurnError | null | undefined) => { const k = e?.codexErrorInfo; if (/unexpected status 401\b/.test(e?.message ?? '') || (k && typeof k === 'object' && Object.values(k).some((v: any) => v?.httpStatusCode === 401))) return 'signin'; return k ? REASONS[typeof k === 'string' ? k : Object.keys(k)[0]] : undefined }
 const LEAVES = 'It asks to leave the sandbox. If you allow it, it can write anywhere on this server except in the private folders, also where this session otherwise may only read.'
 const MAY_LEAVE = 'Codex does not say whether this one stays in the sandbox. If it does not, it can write anywhere on this server except in the private folders.'
 
@@ -242,7 +244,7 @@ class CodexSession implements Session {
   constructor(s: Setup, on: (e: Event) => void) {
     this.s = s; this.on = on; this.want = LIMITS[s.mode]
     this.tools = [...s.tools, this.asking()]
-    this.server = new Server(s.id, s.cwd, { note: (m, p) => this.hear(m, p), asked: a => this.asked(a) })
+    this.server = new Server(s.id, s.cwd, { note: (m, p) => this.hear(m, p), asked: a => this.asked(a) }, s.access.billed)
     this.ended = this.server.ended.then(() => {
       for (const a of [...this.asks.values(), ...this.calls]) a.abort()
       const said = this.server.said.trim().split('\n').slice(-3).join('\n')
@@ -256,9 +258,13 @@ class CodexSession implements Session {
   private async start() {
     const { s } = this
     await this.server.greet()
+    const paid = s.access.billed
+    // Through its input only: from the environment Codex writes a key into a file, and the command line is open to everybody.
+    if (paid) await this.server.ask('account/login/start', { type: 'apiKey', apiKey: s.access.key })
     const { account } = await this.server.ask<{ account: { type: string } | null }>('account/read', { refreshToken: false }).catch(() => ({ account: null }))
-    if (account && account.type !== 'chatgpt') throw new Error('Codex would use an API key here, billed per token. Figment does not support that yet. Sign in with ChatGPT under Settings.')
-    if (!account && !config.codexTestApi) throw new Error('Codex is not signed in. Sign in with ChatGPT under Settings.')
+    if (paid && account?.type !== 'apiKey') throw new Error(`Stopped: this session was to use the OpenAI key, but Codex signed in another way (${account?.type ?? 'none'}).`)
+    if (!paid && account && account.type !== 'chatgpt') throw new Error('Stopped: Codex would use an API key here, billed per token, although this session is for the ChatGPT login. Sign in with ChatGPT under Settings.')
+    if (!paid && !account && !config.codexTestApi) throw new Error('Codex is not signed in. Sign in with ChatGPT under Settings.')
     const common = { ...terms(s), developerInstructions: s.append || undefined }, resume = s.resume && !!s.native
     const o = resume
       ? await opened(this.server, 'thread/resume', { threadId: s.native, excludeTurns: true, ...common }, this.want)
@@ -266,6 +272,7 @@ class CodexSession implements Session {
     this.thread = o.thread.id
     if (!resume) this.base = { inputTokens: 0, cachedInputTokens: 0, cacheWriteInputTokens: 0, outputTokens: 0, reasoningOutputTokens: 0, totalTokens: 0 }
     this.model = s.model || o.model
+    if (paid) this.priced(this.model)
     this.standard = { model: s.model ? '' : o.model, effort: s.effort ? '' : o.reasoningEffort ?? '' }
     if (!existsSync(recordOf(s.id))) begin(s.id, s.cwd, o.model, this.tools.map(t => t.name))
     if (s.effort) await this.server.ask('thread/settings/update', { threadId: this.thread, effort: s.effort })
@@ -275,8 +282,11 @@ class CodexSession implements Session {
       this.models = r.data
       this.on({ type: 'models', models: modelsOf(r.data) })
     }).catch(() => {})
-    void this.server.ask<{ rateLimits: RateLimits }>('account/rateLimits/read', {}).then(r => this.limits(r.rateLimits)).catch(() => {})
+    if (!paid) void this.server.ask<{ rateLimits: RateLimits }>('account/rateLimits/read', {}).then(r => this.limits(r.rateLimits)).catch(() => {})
   }
+
+  /** Without a price nobody could tell what is billed. */
+  private priced(model: string) { if (!isPriced(model)) throw new Error(`There is no price for ${model}, so it cannot be used with a key that is billed by token. Choose another model.`) }
 
   // ---- what is said to it
   send(m: Message) { this.last = this.last.then(() => this.say(m)).catch(e => { if (!this.closed && !this.failure && !this.server.gone) this.finish({ id: randomUUID(), status: 'failed', error: { message: e.message, codexErrorInfo: null, additionalDetails: null }, durationMs: 0 }) }) }
@@ -308,6 +318,7 @@ class CodexSession implements Session {
     if (p.model !== undefined) patch.model = p.model || this.standard.model || usual?.model
     if (p.effort !== undefined) patch.effort = p.effort || this.standard.effort || usual?.defaultReasoningEffort
     if (p.mode) { this.want = LIMITS[p.mode]; Object.assign(patch, this.want, { approvalsReviewer: 'user' }) }
+    if (patch.model && this.s.access.billed) this.priced(String(patch.model))
     this.changing++
     try { await this.server.ask('thread/settings/update', { threadId: this.thread, ...patch }); if (patch.model) this.model = String(patch.model) }
     // Whatever holds now, it is not known to be what was asked for.
@@ -372,11 +383,13 @@ class CodexSession implements Session {
     if (turn === this.turn) this.steps++
     const before = this.total ?? this.base, step = Object.fromEntries((Object.keys(u.total) as (keyof TokenUsage)[]).map(k => [k, Math.max(0, u.total[k] - before[k])])) as TokenUsage
     if (step.totalTokens) { this.cost += dollars(this.model, step); this.guessed ||= !isPriced(this.model) }
+    if (step.totalTokens) this.on({ type: 'cost', cost: this.cost })
     // Codex knows no limit in dollars, so it is stopped at it from here.
     if (this.s.budget && this.turn && !this.over && this.spent + this.cost >= this.s.budget) { this.over = true; void this.server.ask('turn/interrupt', { threadId: this.thread, turnId: this.turn }).catch(() => {}) }
     this.total = u.total; this.context = { used: u.last.totalTokens, max: u.modelContextWindow ?? this.context.max }
   }
   private limits(r: RateLimits) {
+    if (this.s.access.billed) return // they are those of a plan
     // A refusal can come with a message that names no window at all: what was known still holds.
     const all = limitsOf(r); if (!all.length) return
     for (const l of all) this.on({ type: 'limit', ...l })
@@ -386,14 +399,14 @@ class CodexSession implements Session {
   private finish(t: Turn) {
     for (const a of [...this.asks.values(), ...this.calls]) a.abort()
     const now = this.total, base = this.base, used = (k: keyof TokenUsage) => now && base ? Math.max(0, now[k] - base[k]) : 0
-    const tokensIn = used('inputTokens'), cached = used('cachedInputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', reason = reasonOf(t.error), until = reason === 'limit' && this.full ? ` The plan is used up until ${when(this.full)}.` : '', cost = this.cost, guessed = this.guessed, error = ok ? '' : this.over && t.status === 'interrupted' ? `Reached maximum budget ($${this.s.budget})` : (t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')) + until
+    const tokensIn = used('inputTokens'), cached = used('cachedInputTokens'), tokensOut = used('outputTokens'), ok = t.status === 'completed', reason = reasonOf(t.error), until = reason === 'limit' && this.full ? ` The plan is used up until ${when(this.full)}.` : '', cost = this.cost, guessed = this.guessed, error = scrub(ok ? '' : this.over && t.status === 'interrupted' ? `Reached maximum budget ($${this.s.budget})` : (t.error?.message ?? (t.status === 'interrupted' ? 'Interrupted.' : 'The turn failed.')) + until)
     if (now) this.base = now
     this.spent += cost; this.cost = 0; this.over = this.guessed = false
     const id = `${t.id}:end`, ms = t.durationMs ?? 0
     if (t.status === 'failed') this.write({ id, kind: 'notice', tone: 'error', ts: Date.now(), text: error }, t.id)
-    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost, tokens: { in: tokensIn, out: tokensOut }, ms, turns: this.steps, context: this.context.used } }, t.id)
+    this.write({ id: `${id}:r`, kind: 'result', ts: Date.now(), meta: { cost, billed: this.s.access.billed, tokens: { in: tokensIn, out: tokensOut }, ms, turns: this.steps, context: this.context.used } }, t.id)
     this.turn = ''; this.items.clear()
-    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost, ms, turns: this.steps, tokensIn, cached, tokensOut, billed: false, guessed, model: this.model, reason })
+    this.on({ type: 'result', id, ok, text: ok ? this.answer : '', error, cost, ms, turns: this.steps, tokensIn, cached, tokensOut, billed: this.s.access.billed, guessed, model: this.model, reason })
     this.on({ type: 'hook', name: 'Stop', input: {} })
   }
 
@@ -466,11 +479,14 @@ export const codex: Driver = {
   name: 'codex',
   can: { allow: false, steer: true, note: true, fork: true, rewind: false, stopJob: false, usage: true, plugins: false, hooks: true, commands: false, external: false, cost: false },
   brings: ['.codex/config.toml', '.codex/hooks.json', '.codex/hooks', '.codex/rules'], climbs: true,
-  async prepare() {
+  async prepare(paid) {
     mkdirSync(config.codexHome, { recursive: true, mode: 0o700 }); chmodSync(config.codexHome, 0o700)
-    if (looked && Date.now() - looked.at < HOUR) return
+    const key = paid ? keyFor('openai-api') : undefined, access = { env: {}, key, billed: paid, paid }
+    if (paid && !key) throw new Error('There is no OpenAI key. Enter one under Settings.')
+    if (looked && Date.now() - looked.at < HOUR) return access
     looked = { at: Date.now(), version: await version() }
     if (looked.version !== VERSION) console.warn(`codex: version ${looked.version} is installed, the driver was made for ${VERSION}`)
+    return access
   },
   open(s, on) {
     if (s.allow.length) throw new Error(`Codex cannot keep to rules for what may go without asking (${s.allow.join(', ')}). Take them out, or use Claude.`)
@@ -478,7 +494,7 @@ export const codex: Driver = {
     return new CodexSession(s, on)
   },
   async fork(id, o) {
-    mayOpen(o.cwd); await codex.prepare()
+    mayOpen(o.cwd); await codex.prepare(false)
     const file = recordOf(id), text = existsSync(file) ? readFileSync(file, 'utf8') : '', all = linesOf(text), cut = o.upTo ? all.findIndex(l => l.item.id === o.upTo) : -1
     if (!o.native || (o.upTo && cut < 0)) throw new Error('There is nothing to copy there yet.')
     const turn = o.upTo ? all[cut].turn : '', kept = turn ? all.slice(0, all.findLastIndex(l => l.turn === turn) + 1) : all
@@ -494,7 +510,7 @@ export const codex: Driver = {
   toolsOf,
   messageOf: item => item.replace(/:end:r$/, ':end'),
   async rename() { /* The name is kept by Figment. */ },
-  async once() { return undefined },
+  async once() { throw new Error('Codex has no small model for that.') },
   sessions, fileOf: id => existsSync(recordOf(id)) ? recordOf(id) : undefined,
   back(file, end, want = 200) {
     const upto = Number.isFinite(end) ? end! : undefined, b = piece(file, 0, upto), stop = b.length, items = new Items()

@@ -42,14 +42,16 @@ function reply(input: any[], plan: Plan): Out[] {
 
 export async function startOpenAI(port: number) {
   /** Every request, for a test to look at. */
-  const requests: any[] = [], plan: Plan = { used: 0, resetsAt: 0, credits: false }
+  const requests: any[] = [], /** What each was signed with. */ signed: string[] = [], plan: Plan = { used: 0, resetsAt: 0, credits: false }
   const server = createServer(async (q, r) => {
     let raw = ''; for await (const d of q) raw += d
     if (q.method !== 'POST' || !q.url!.endsWith('/responses')) { r.writeHead(404).end('{}'); return }
     const body = JSON.parse(raw)
-    requests.push(body)
+    requests.push(body); signed.push(q.headers.authorization ?? '')
     const now = textOf((body.input ?? []).filter((i: any) => i.type === 'message' && i.role === 'user').at(-1) ?? {})
     if (/reach the limit/.test(now)) { r.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: Math.floor(Date.now() / 1000) + 3600 } })); return }
+    if (/refuse the key/.test(now)) { r.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'invalid_api_key', message: `Incorrect API key provided: ${(q.headers.authorization ?? '').slice(7).replace(/^(.{8}).*(.{4})$/, '$1****$2')}` /* OpenAI hides the middle as well */ } })); return }
+    if (/spend it all/.test(now)) { r.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'insufficient_quota', code: 'project_spend_limit_exceeded', message: 'The project has reached its spend limit.' } })); return }
     const outs = reply(body.input ?? [], plan), over = plan.resetsAt * 1000 <= Date.now()
     const says: Record<string, string> = plan.resetsAt ? { 'x-codex-primary-used-percent': String(over ? 1 : plan.used), 'x-codex-primary-window-minutes': '300', 'x-codex-primary-reset-at': String(over ? Math.floor(Date.now() / 1000) + 18_000 : plan.resetsAt), 'x-codex-credits-has-credits': String(plan.credits), 'x-codex-credits-unlimited': 'false', 'x-codex-credits-balance': plan.credits ? '100' : '0' } : {}
     if (!outs.length) { r.writeHead(429, { 'content-type': 'application/json', ...says }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: plan.resetsAt } })); return }
@@ -70,5 +72,5 @@ export async function startOpenAI(port: number) {
     send('response.completed', { response: { id, usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 400 }, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 }, total_tokens: 1050 } } }); r.end()
   })
   await new Promise<void>(d => server.listen(port, '127.0.0.1', d))
-  return { requests, plan, close: () => { server.closeAllConnections(); server.close() } }
+  return { requests, signed, plan, close: () => { server.closeAllConnections(); server.close() } }
 }

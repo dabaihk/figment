@@ -14,6 +14,10 @@ It runs Claude sessions, terminals and a file editor as the account it runs unde
 - A repository can bring its own Claude settings, whose hooks run without asking. They load only after you trust the folder.
 - A session cannot hand work to an agent that may do more than itself. Text from events reaches agents marked as data.
 
+## Updates
+
+An installation takes new releases from the `release` branch of this repository and builds and installs them as root. The service can only ask for that; it cannot choose what is installed, and never moves to something that is not a later release. Turning it off on the page stops it from installing by itself. `FIGMENT_UPDATES=off` in the settings file stops it altogether.
+
 ## What it cannot do
 
 These checks guard against mistakes and against text that tries to give orders. They do not hold back an agent that may run any command: it has the full power of the account. It can approve its own requests, read this program's database if the account can, and spend past a budget through other means. Allow `Bash` without a pattern, or Auto mode, only for agents you would give a shell.

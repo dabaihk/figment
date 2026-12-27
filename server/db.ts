@@ -100,12 +100,15 @@ create table if not exists usage(
   tokens_in integer not null default 0, cached integer not null default 0, tokens_out integer not null default 0, cost real not null default 0, kind text not null, guessed integer not null default 0);
 create index if not exists usage_at on usage(at);
 create index if not exists usage_run on usage(run_id);
+create table if not exists backends(
+  id text primary key, name text not null, program text not null, sign_in text not null, enabled integer not null default 0,
+  month_cap real not null default 0, fallback text not null default '', broken text not null default '');
 create table if not exists settings(key text primary key, value text not null);
 `)
 
 // Columns that came later, for databases made before them.
 for (const [table, column, type] of [['agents', 'duty', "text not null default ''"], ['agents', 'face', "text not null default ''"], ['threads', 'parent_id', 'text'], ['threads', 'parent_at', 'text'], ['threads', 'branch', "text not null default ''"], ['threads', 'merged_at', 'integer'], ['threads', 'needs', "text not null default ''"], ['threads', 'needs_at', 'integer not null default 0'], ['threads', 'backend', "text not null default 'claude'"], ['threads', 'native_id', "text not null default ''"],
-  ['tasks', 'step_id', 'integer'], ['tasks', 'choices', "text not null default '[]'"], ['tasks', 'review', "text not null default ''"], ['tasks', 'cap', 'text'], ['tasks', 'session', "text not null default ''"], ['memories', 'scope', "text not null default ''"], ['tasks', 'resume', 'text'], ['runs', 'choice', 'text'], ['agents', 'backend', "text not null default ''"], ['runs', 'backend', "text not null default 'claude'"]])
+  ['tasks', 'step_id', 'integer'], ['tasks', 'choices', "text not null default '[]'"], ['tasks', 'review', "text not null default ''"], ['tasks', 'cap', 'text'], ['tasks', 'session', "text not null default ''"], ['memories', 'scope', "text not null default ''"], ['tasks', 'resume', 'text'], ['runs', 'choice', 'text'], ['agents', 'backend', "text not null default ''"], ['runs', 'backend', "text not null default 'claude'"], ['threads', 'pays', "text not null default ''"]])
   if (!db.prepare('select 1 from pragma_table_info(?) where name=?').get(table, column)) db.exec(`alter table ${table} add column ${column} ${type}`)
 
 // What was there before projects belongs to the first one. A session without a project goes by its folder.

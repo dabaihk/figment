@@ -28,7 +28,7 @@ const AGENTS = `## Agents
 | worktree | true gives each task a git worktree of its own, so that agents who edit the same repository side by side stay out of each other's way. Somebody then has to merge the branches |
 | context | "fresh" starts each task anew. "continuous" keeps one long conversation for all tasks. Work that comes back is a standing order, not a setting of the agent |
 | surface | "decisions" reaches the person only when needed. "results" shows every result |
-| backend | The program it works with: "" for Claude, "codex" for Codex, where that is installed. Codex works in a sandbox without a network and cannot keep to rules for tools allowed without asking, nor take skills. Its modes mean: "default" asks before changes and most commands, "acceptEdits" and "auto" work unasked inside the sandbox and ask to leave it, "plan" only reads, "dontAsk" never asks and stays in the sandbox. Propose it only if the person asked for it |
+| backend | The program it works with: "" for Claude, "codex" for Codex, where that is installed. "claude-api" and "openai-api" run Claude and Codex on an API key that is billed by token; choose one only when the person asked for it and it is switched on. Codex works in a sandbox without a network and cannot keep to rules for tools allowed without asking, nor take skills. Its modes mean: "default" asks before changes and most commands, "acceptEdits" and "auto" work unasked inside the sandbox and ask to leave it, "plan" only reads, "dontAsk" never asks and stays in the sandbox. Propose it only if the person asked for it |
 | model, effort | Leave them out for the usual ones. They belong to the program and are cleared when it changes |
 
 What works well:

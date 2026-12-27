@@ -22,7 +22,7 @@ export function outUntil(b: Backend): number {
   if (b === 'codex' && last && !latest(ends) && (last.spendControl || (last.reached && !bought))) ends.push(last.at + UNKNOWN)
   return latest(ends)
 }
-/** A turn was refused because of the plan. */
+/** A turn was refused because of the plan, or by the provider's own limit for a key, which names no time. */
 export function ranOut(b: Backend): number {
   const until = outUntil(b) || latest(windows(b).filter(w => usedUp(b, w)).map(end)) || Date.now() + UNKNOWN
   setSetting(`stop:${b}`, { at: Date.now(), until }); changed('account'); return until

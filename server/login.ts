@@ -2,9 +2,13 @@
 // must never be used without anybody noticing: childEnv() takes it out everywhere, and only claudeKey() here puts it back.
 import { execFile } from 'node:child_process'
 import { childEnv, config } from './config.ts'
+import { keyFor } from './keys.ts'
+import type { Access } from './drivers/driver.ts'
 
 const KEYS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN']
 const given = () => Object.fromEntries(KEYS.flatMap(k => process.env[k] ? [[k, process.env[k]!]] : []))
+/** There is a key in the environment of the service. */
+export const envKey = () => !!Object.keys(given()).length
 export type Login = {
   signedIn: boolean; method: string; email: string | null; plan: string | null; ends: string | null
   /** What sessions use. A key is billed per token. */
@@ -29,11 +33,15 @@ export async function login(force = false): Promise<Login> {
   if (!force && known && Date.now() - known.at < FRESH) return known.value
   return await ask() ?? { signedIn: false, method: 'unknown', email: null, plan: null, ends: null, using: 'none', perToken: false, keyIgnored: false }
 }
-/** The one rule: with a login the key stays out, without one it is used. Unknown is neither, so then nothing starts. */
-export async function claudeKey(): Promise<{ env: Record<string, string>; /** The login pays. */ login: boolean }> {
-  const env = given()
+/** Sessions on the login use the key of the environment, because nobody is signed in. */
+export const onEnvKey = () => known?.value.using === 'key' && envKey()
+/** The one rule: with a login the key stays out, without one it is used. Unknown is neither, so then nothing starts.
+ *  `paid`: the session is one that the captain has a key pay for. Only then the key entered under Settings is used. */
+export async function claudeKey(paid = false): Promise<Access> {
+  const env = given(), entered = keyFor('claude-api')
+  if (paid) { if (!entered && !envKey()) throw new Error('There is no Anthropic key. Enter one under Settings.'); return { env: entered ? { ANTHROPIC_API_KEY: entered } : env, billed: true, paid } }
   // Somebody may have signed in since "no login" was the answer, so only a login is taken from memory.
   const l = known?.value.using === 'login' && Date.now() - known.at < FRESH ? known.value : await ask()
   if (!l && Object.keys(env).length) throw new Error('Could not find out whether Claude is signed in, and the API key would be billed per token. Try again in a moment.')
-  return l?.using === 'login' ? { env: {}, login: true } : { env, login: false }
+  return l?.using === 'login' ? { env: {}, billed: false, paid } : { env, billed: true, paid }
 }

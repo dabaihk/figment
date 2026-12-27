@@ -1,4 +1,5 @@
 // Setting up a project: Pip's questionnaire, and what a setup would change, for the captain to accept or not.
+import { isPaid, payName } from './backends.tsx'
 import { programName } from './codex.tsx'
 import { useState } from 'react'
 import * as L from 'lucide-react'
@@ -12,7 +13,7 @@ import { say } from './voice.ts'
 
 const NAMES: Record<string, string> = { role: 'Role', goal: 'Goal', instructions: 'Instructions', reports_to: 'Reports to', review: 'Work checked by', surface: 'What reaches you', mode: 'May do without asking', backend: 'Program', model: 'Model', effort: 'Effort', context: 'Conversation', worktree: 'Own worktree', run_budget: 'Dollars per run', day_budget: 'Dollars per day', timeout_min: 'Minutes per run', max_parallel: 'Tasks at once', icon: 'Icon', color: 'Colour', face: 'Face', enabled: 'On duty' }
 const REVIEW: Record<string, string> = { human: 'you', lead: 'their lead', none: 'nobody' }
-const word = (k: string, v: any) => k === 'backend' ? programName(v) : k === 'mode' ? MODES[v]?.label ?? v : k === 'review' ? REVIEW[v] ?? v : k === 'reports_to' ? v || 'you' : k === 'surface' ? v === 'results' ? 'every result' : 'decisions only' : typeof v === 'boolean' ? v ? 'yes' : 'no' : ['run_budget', 'day_budget', 'timeout_min', 'max_parallel'].includes(k) && !v ? 'no limit' : v === '' || v == null ? 'not set' : String(v)
+const word = (k: string, v: any) => k === 'backend' ? `${programName(v)}${isPaid(v) ? `, ${payName(v)}, billed by token` : ''}` : k === 'mode' ? MODES[v]?.label ?? v : k === 'review' ? REVIEW[v] ?? v : k === 'reports_to' ? v || 'you' : k === 'surface' ? v === 'results' ? 'every result' : 'decisions only' : typeof v === 'boolean' ? v ? 'yes' : 'no' : ['run_budget', 'day_budget', 'timeout_min', 'max_parallel'].includes(k) && !v ? 'no limit' : v === '' || v == null ? 'not set' : String(v)
 const money = (v: number, per: string) => v ? `${usd(v)} ${per}` : `no limit ${per}`
 
 const orderWords = (o: Changes['orders'][number]['order']) => `${'event' in o.when ? `On ${o.when.event}${o.when.agent ? ` by ${o.when.agent}` : ''}${o.when.kind ? `, only of the kind ${o.when.kind}` : ''}` : 'cron' in o.when ? `On the schedule ${o.when.cron}` : `Every ${plural(o.when.minutes, 'minute')}`}: ${'workflow' in o.start ? `start the workflow “${o.start.workflow}”` : `give ${o.start.agent} the task “${o.start.title}”`}, at most ${o.max_per_hour} times an hour${o.enabled ? '' : ' (turned off)'}`

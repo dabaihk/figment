@@ -16,6 +16,7 @@ import * as T from './threads.ts'
 import * as team from './team.ts'
 import * as prices from './prices.ts'
 import { usesCredits } from './plans.ts'
+import * as backends from './backends.ts'
 import { clearUp } from './processes.ts'
 import * as trig from './triggers.ts'
 import * as files from './files.ts'
@@ -23,6 +24,7 @@ import * as term from './term.ts'
 import * as help from './help.ts'
 import * as self from './self.ts'
 import * as stats from './stats.ts'
+import * as updates from './updates.ts'
 import * as attention from './attention.ts'
 import { settle } from './cards.ts'
 import { followUp } from './followup.ts'
@@ -66,23 +68,37 @@ const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Mi
 const codexState = async () => await isInstalled() ? { account: codexAccount.account().state, models: T.models('codex'), limits: setting('limits:codex', {}) } : null
 on('GET', '/api/state', async c => ({
   build: build(), who: c.who, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), plans: team.plansOut(c.project), credits: usesCredits(), prices: { source: prices.SOURCE, date: prices.DATE }, automatic: team.automaticToday(), timezone: config.timezone,
-  codex: await codexState(), models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
+  backends: backends.brief(), codex: await codexState(), models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
   slots: { used: T.liveThreads().length, ...T.capacity(), working: team.liveRuns().length, low: T.lowMemory(), chosen: { max: setting('max_live', 0), crew: setting('max_crew', 0) } }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - T.freeMemory() / totalmem() },
   folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
 }))
 on('POST', '/api/account/check', () => readAccount(true).then(v => { changed('account'); return v }))
 on('POST', '/api/account/signin', () => term.open(config.defaultCwd, 'Sign in to Claude', `${config.claudePath} auth login --console`))
 on('POST', '/api/plans/:id/try', c => { if (!isBackend(c.p[0])) throw new Problem('Unknown program.', 404); team.tryPlan(c.p[0]); return {} })
+// ---- the ways to pay. No answer holds a key, only its last four characters.
+const way = (id: string) => { if (!isBackend(id)) throw new Problem('Unknown backend.', 404); return id }
+/** Sessions that hold an old key end, so that the next turn takes what is there now. */
+const letGo = async (b: string) => { const open = T.liveThreads().filter(t => t.used === b); if (open.some(t => t.state !== 'ready')) throw new Problem('A session is at work with this key. Stop it first.', 409); await Promise.all(open.map(t => t.close())) }
+const ways = async () => { await login(); return backends.list() }
+on('GET', '/api/backends', ways)
+on('PUT', '/api/backends/:id', c => { backends.save(way(c.p[0]), c.body); team.paysAgain(); return ways() })
+on('PUT', '/api/backends/:id/key', async c => { const b = way(c.p[0]); await letGo(b); backends.enter(b, String(c.body.key ?? '')); team.paysAgain(); return ways() })
+on('DELETE', '/api/backends/:id/key', async c => { const b = way(c.p[0]); await letGo(b); backends.forget(b); return ways() })
 on('GET', '/api/usage', c => stats.usage(c.project, Date.now() - Math.min(366, Math.max(1, Number(c.q.get('days')) || 7)) * 86_400_000))
 on('GET', '/api/codex', () => codexAccount.page())
 on('POST', '/api/codex/check', () => codexAccount.page(true))
 on('POST', '/api/codex/signin', async () => { if (!await isInstalled()) throw new Problem('Codex is not installed on this server.', 409); return codexAccount.signIn() })
 on('POST', '/api/codex/cancel', () => codexAccount.cancel())
 on('POST', '/api/codex/signout', async () => {
-  const open = T.liveThreads().filter(t => t.backend === 'codex'); if (open.some(t => t.state !== 'ready')) throw new Problem('A Codex session is at work. Stop it first.', 409)
+  const open = T.liveThreads().filter(t => t.used === 'codex'); if (open.some(t => t.state !== 'ready')) throw new Problem('A Codex session is at work. Stop it first.', 409)
   await Promise.all(open.map(t => t.close())); return codexAccount.signOut()
 })
 on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
+
+on('GET', '/api/updates', () => updates.updates())
+on('PUT', '/api/updates', c => { if (typeof c.body.automatic !== 'boolean') throw new Problem('Say whether updates install themselves.'); return updates.setAutomatic(c.body.automatic) })
+on('POST', '/api/updates/check', () => updates.check())
+on('POST', '/api/updates/install', () => updates.install())
 
 on('PUT', '/api/captain', c => faces.saveCaptain(c.body))
 
@@ -278,7 +294,7 @@ const server = createServer(async (req, res) => {
     res.writeHead(200, { ...HEADERS, 'content-type': TYPES[extname(hit)] ?? 'application/octet-stream', 'cache-control': path.startsWith('/assets/') ? 'private, max-age=31536000, immutable' : 'no-cache' })
     createReadStream(hit).on('error', () => res.destroy()).pipe(res)
   } catch (e: any) {
-    const code = e instanceof Problem ? e.status : 500
+    const code = e instanceof Problem || e instanceof backends.Wrong ? e.status : 500
     if (code === 500) console.error(e)
     if (!res.headersSent) send(res, code, { error: code === 500 ? `Something went wrong: ${e.message}` : e.message })
     else res.end()
@@ -329,7 +345,7 @@ function connect(ws: WebSocket) {
 }
 
 await clearUp()
-faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); plugins.startPlugins(); team.startTeam(); flows.startWorkflows(); trig.startTriggers()
+faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); plugins.startPlugins(); team.startTeam(); flows.startWorkflows(); trig.startTriggers(); updates.startUpdates()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)
