@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import * as L from 'lucide-react'
 import './styles.css'
 import { say } from './voice.ts'
+import { UpdateBanner } from './updates.tsx'
 import { connect, go, listen, online, useLocal, useRoute, useStore } from './store.ts'
 import { Avatar, Button, Empty, Link, Loading, Overlays, useAgents, useAppState, useMoods, type Icon } from './ui.tsx'
 import { Guard } from './content.tsx'
@@ -67,7 +68,7 @@ function App() {
   else page = <div className="page"><Empty icon={L.Orbit} title={say.nowhere} action={<Button onClick={() => go('/')}>Back to the {say.home.toLowerCase()}</Button>}>{say.nowhereMore}</Empty></div>
   return <div className="app"><nav className="rail" aria-label="Main"><Link to="/" className="ship" title={`${ship}. ${say.slogan}`}><img src="/icon.svg" alt="" /><b>{ship}</b></Link><ProjectMenu />{NAV.map(([to, l, I]) => <Link key={to} to={to} className={`${on === to ? 'on' : ''} ${to === '/threads' ? 'apart' : ''}`}><I size={20} strokeWidth={1.9} />{l}{to === '/' && decide.length > 0 && <em>{decide.length}</em>}{to === '/' && !decide.length && reading > 0 && <em style={{ background: 'var(--run)', color: '#fff' }}>{reading}</em>}</Link>)}
     <button type="button" className="push big" onClick={() => setPalette(true)} title="Go to anything (Ctrl+K)"><L.Search size={19} />Go to</button><Link to="/settings" className={path === '/settings' ? 'on' : ''}><span style={{ position: 'relative', display: 'grid' }}><L.Settings size={20} strokeWidth={1.9} />{s && !s.account?.signedIn && <span className="dot waiting" style={{ position: 'absolute', right: -4, top: -3 }} />}</span>Settings</Link></nav>
-    <main>{slow && <div className="banner warn"><L.WifiOff size={16} />{say.lost}</div>}{BUILD.startsWith('/assets/') && !!s?.build && s.build !== BUILD && <div className="banner"><L.RefreshCw size={16} />{say.newer}<Button small onClick={() => location.reload()}>Reload</Button></div>}<Guard key={path} fallback={again => <div className="page"><Empty icon={L.TriangleAlert} title="This page ran into an error" action={<Button onClick={again}>Try again</Button>}>The rest of the site still works.</Empty></div>}>{page}</Guard></main>{palette && <Palette onClose={() => setPalette(false)} />}<Overlays /></div>
+    <main>{slow && <div className="banner warn"><L.WifiOff size={16} />{say.lost}</div>}{BUILD.startsWith('/assets/') && !!s?.build && s.build !== BUILD && <div className="banner"><L.RefreshCw size={16} />{say.newer}<Button small onClick={() => location.reload()}>Reload</Button></div>}<UpdateBanner /><Guard key={path} fallback={again => <div className="page"><Empty icon={L.TriangleAlert} title="This page ran into an error" action={<Button onClick={again}>Try again</Button>}>The rest of the site still works.</Empty></div>}>{page}</Guard></main>{palette && <Palette onClose={() => setPalette(false)} />}<Overlays /></div>
 }
 for (const k of Object.keys(localStorage)) if (k.startsWith('lonevoyager:')) { localStorage.setItem(k.replace('lonevoyager:', 'figment:'), localStorage.getItem(k)!); localStorage.removeItem(k) } // from before the name Figment
 try { applyTheme(JSON.parse(localStorage.getItem('figment:theme') ?? '"dark"')) } catch { /* default */ }

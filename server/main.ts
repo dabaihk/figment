@@ -23,6 +23,7 @@ import * as term from './term.ts'
 import * as help from './help.ts'
 import * as self from './self.ts'
 import * as stats from './stats.ts'
+import * as updates from './updates.ts'
 import * as attention from './attention.ts'
 import { settle } from './cards.ts'
 import { followUp } from './followup.ts'
@@ -83,6 +84,11 @@ on('POST', '/api/codex/signout', async () => {
   await Promise.all(open.map(t => t.close())); return codexAccount.signOut()
 })
 on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
+
+on('GET', '/api/updates', () => updates.updates())
+on('PUT', '/api/updates', c => { if (typeof c.body.automatic !== 'boolean') throw new Problem('Say whether updates install themselves.'); return updates.setAutomatic(c.body.automatic) })
+on('POST', '/api/updates/check', () => updates.check())
+on('POST', '/api/updates/install', () => updates.install())
 
 on('PUT', '/api/captain', c => faces.saveCaptain(c.body))
 
@@ -329,7 +335,7 @@ function connect(ws: WebSocket) {
 }
 
 await clearUp()
-faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); plugins.startPlugins(); team.startTeam(); flows.startWorkflows(); trig.startTriggers()
+faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); plugins.startPlugins(); team.startTeam(); flows.startWorkflows(); trig.startTriggers(); updates.startUpdates()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
   if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)

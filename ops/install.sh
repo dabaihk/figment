@@ -14,6 +14,7 @@ cd "$(dirname "$0")/.."; . ops/name.sh
 [ "$(id -u)" = 0 ] || { echo "Run this with sudo." >&2; exit 1; }
 command -v systemctl >/dev/null || { echo "This installer needs systemd. Elsewhere, run 'npm start' under your own service manager." >&2; exit 1; }
 node -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 18) ? 0 : 1)' 2>/dev/null || { echo "Node 22.18 or later is needed on root's PATH." >&2; exit 1; }
+exec 9>"/run/$name-install.lock"; flock 9 # one installation at a time: by hand, or by the updater
 [ -d node_modules ] || { echo "Run 'npm ci' first." >&2; exit 1; }
 user=${FIGMENT_USER:-${SUDO_USER:-root}}; home=$(getent passwd "$user" | cut -d: -f6); group=$(id -gn "$user")
 [ -d "$home" ] || { echo "The account $user has no home folder." >&2; exit 1; }
@@ -35,7 +36,18 @@ port=$(sed -n "s/^${p}_PORT=//p" $f)
 # The running copy belongs to root and lies outside the folders agents work in, so they cannot rewrite the site that
 # supervises them. It brings its own Node, so a system upgrade cannot break it.
 new=/opt/$name.new; rm -rf $new; mkdir $new
-cp -r server dist package.json node_modules $new/; cp "$(node -p process.execPath)" $new/node
+cp -r server dist ops package.json node_modules $new/; cp "$(node -p process.execPath)" $new/node
+# Which commit this is, so that the updater knows what is newer. Empty when this folder is not a checkout, or holds changes that are not committed.
+g() { git -c safe.directory='*' -c core.fsmonitor=false "$@" 2>/dev/null; }
+commit=; changed=false
+if [ "$(g rev-parse --show-toplevel || true)" = "$(pwd -P)" ]; then commit=$(g rev-parse HEAD || true); [ -z "$(g status --porcelain --untracked-files=no || true)" ] || changed=true; fi
+printf '{"commit":"%s","date":"%s","changed":%s}\n' "$commit" "$([ -z "$commit" ] || g log -1 --format=%cI)" "$changed" > $new/version.json
+# The updater needs npm. A copy of it, because the one on the PATH may belong to an account that must not run things as root.
+# Where npm keeps its parts elsewhere, as on Debian, a copy does not work; then the system's own is used in its place.
+npm=$(readlink -f "$(command -v npm || true)" || true); npm=${npm%/bin/npm-cli.js}; works() { "$new/node" "$new/npm/bin/npm-cli.js" --version >/dev/null 2>&1; }
+if [ -f "$npm/bin/npm-cli.js" ]; then cp -r "$npm" $new/npm; works || { rm -rf $new/npm; [ "$(stat -c %u "$npm/bin/npm-cli.js")" != 0 ] || ln -s "$npm" $new/npm; }; fi
+works || { rm -rf $new/npm; [ ! -e /opt/$name/npm ] || cp -a /opt/$name/npm $new/npm; }
+works || echo "npm was not found, so this installation cannot update itself." >&2
 rm -rf /opt/$name.old; [ ! -d /opt/$name ] || mv /opt/$name /opt/$name.old
 mv $new /opt/$name
 
@@ -62,6 +74,44 @@ OOMPolicy=continue
 [Install]
 WantedBy=multi-user.target
 UNIT
+# New releases. The service may not touch its own program, so root looks for them; the page asks by putting a file into the data folder.
+data=$(sed -n "s/^${p}_DATA=//p" $f); data=${data:-/var/lib/$name}; install -d -m 755 /opt/$name-updates
+cat > /etc/systemd/system/$name-updater.service <<UNIT
+[Unit]
+Description=Looks for a new release of Figment, and installs it when asked
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/
+Environment=HOME=/root FIGMENT_NAME=$name FIGMENT_USER=$user
+ExecStart=/opt/$name/node --no-warnings /opt/$name/ops/updater.ts
+TimeoutStartSec=45min
+UNIT
+cat > /etc/systemd/system/$name-updater.timer <<UNIT
+[Unit]
+Description=Looks for a new release of Figment every few hours
+
+[Timer]
+OnBootSec=10min
+OnUnitActiveSec=6h
+RandomizedDelaySec=30min
+
+[Install]
+WantedBy=timers.target
+UNIT
+cat > /etc/systemd/system/$name-updater.path <<UNIT
+[Unit]
+Description=Looks for or installs a new release of Figment when its page asks
+
+[Path]
+PathExists=$data/update-now
+PathExists=$data/update-check
+
+[Install]
+WantedBy=paths.target
+UNIT
 if [ -x /usr/local/bin/cloudflared ] || command -v cloudflared >/dev/null; then cat > /etc/systemd/system/$name-tunnel.service <<UNIT
 [Unit]
 Description=Cloudflare tunnel for Figment
@@ -83,7 +133,7 @@ RestartSec=5
 WantedBy=multi-user.target
 UNIT
 fi
-systemctl daemon-reload; systemctl enable --quiet $name
+systemctl daemon-reload; systemctl enable --quiet $name $name-updater.timer $name-updater.path; systemctl restart $name-updater.timer $name-updater.path
 if grep -q "^${p}_HOSTNAME=\$" $f && grep -q "^${p}_LOCAL_SHA256=\$" $f; then ops/local-access.sh on; else systemctl restart $name; fi
 for _ in $(seq 40); do [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/")" = 403 ] && { echo "$name is up on 127.0.0.1:$port, as $user."; exit 0; }; sleep 0.25; done
 journalctl -u $name -n 20 --no-pager

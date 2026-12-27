@@ -8,6 +8,7 @@ export const say = {
   pip: (project: string) => `Let’s get ${project} a crew`, pipMore: 'Pip, your quartermaster, has a few questions. The answers pick a crew from templates, and nothing happens until you have seen it.', pipPlan: 'This is who I would sign on', pipPlanMore: 'Nobody is real yet. Look them over; you can change everything about them later.',
   pipHint: 'Change the crew, who reports to whom, or a workflow', pipFine: 'The crew looks in good shape. Tell me what you would like to change.', pipEmpty: 'Nobody has signed on yet. Answer a few questions, or just tell me what you are building.',
   approve: 'Make it so', resume: 'Engage', pause: 'All stop', paused: 'All stop: the crew starts nothing new until you say “Engage”.',
+  release: 'A refit is ready for the ship.',
   newer: 'The ship was refitted since you opened this page.',
   lost: 'Lost contact with the ship. Hailing again.', nowhere: 'This page is imaginary', nowhereMore: 'Unlike the crew, it never became real.',
   faces: 'Faces', comms: 'Comms', flows: 'Workflows', skills: 'Skills',

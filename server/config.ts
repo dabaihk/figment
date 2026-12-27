@@ -45,6 +45,9 @@ export const config = {
   /** Pictures of the crew that the captain added or replaced: a folder per person, a picture per mood. */
   avatars: resolve(env.FIGMENT_AVATARS ?? join(dirname(dataDir), `${basename(dataDir)}-avatars`)),
   appDir: resolve(import.meta.dirname, '..'),
+  /** What ops/updater.ts found. Beside the installed copy, and root's like it. The variables are for tests only. */
+  updates: resolve(env.FIGMENT_TEST_UPDATES || `${resolve(import.meta.dirname, '..')}-updates`),
+  updatesEvery: num(env.FIGMENT_TEST_UPDATES_EVERY, 60_000),
   claudeDir: resolve(env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')),
   roots: (list(env.FIGMENT_ROOTS).length ? list(env.FIGMENT_ROOTS) : [homedir()]).map(p => resolve(p)),
   defaultCwd: resolve(env.FIGMENT_DEFAULT_CWD ?? list(env.FIGMENT_ROOTS)[0] ?? homedir()),

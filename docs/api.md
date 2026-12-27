@@ -64,6 +64,9 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `POST /api/quartermaster` | Says `text` to Pip in that conversation. `fresh` begins a new one |
 | `GET /api/usage?days=7` | What turns used, by program and model, in tokens and dollars. `kind` is `billed` or `estimate`; `guessed` marks a model without a known price |
 | `POST /api/plans/<claude or codex>/try` | Tries a program again whose plan had run out. `plans` in `GET /api/state` lists those |
+| `GET /api/updates` | Which commit runs, and the newest release: `state` is `current`, `newer`, `own`, `none`, `off` or `unknown` |
+| `PUT /api/updates` | `{ "automatic": false }` leaves new releases to you |
+| `POST /api/updates/check`, `/install` | Asks the updater to look, or to install the newest release |
 | `PUT /api/settings` | `{ "codex_credits": true }` lets the crew use bought ChatGPT credits |
 | `GET /api/proposals/<id>` | A proposal, and what it would change today |
 | `POST /api/proposals/<id>/answer` | `{ "yes": true, "note": "…" }` |

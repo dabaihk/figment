@@ -52,7 +52,7 @@ npm ci
 sudo FIGMENT_USER=$USER FIGMENT_ROOTS=$HOME/code ops/install.sh
 ```
 
-Then open it through an SSH tunnel, or put it on the web behind Cloudflare with client certificates. [docs/deploy.md](docs/deploy.md) describes both, and every setting.
+New releases install themselves when nobody is at work; **Settings > Updates** turns that off. Then open it through an SSH tunnel, or put it on the web behind Cloudflare with client certificates. [docs/deploy.md](docs/deploy.md) describes both, and every setting.
 
 Want to change Figment itself? Run a second one, Figment², and let its crew build the first: [docs/deploy.md](docs/deploy.md#figment-figment-that-builds-figment).
 

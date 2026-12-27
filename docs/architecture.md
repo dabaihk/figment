@@ -176,6 +176,10 @@ Claude Code notes its running sessions in `~/.claude/sessions`. A session that a
 
 Transcripts can pass 100 MB. Nothing reads one whole: the list reads both ends of each file, a thread is read backwards in pieces.
 
+## Updates
+
+`ops/updater.ts` runs as root under systemd, apart from the service, so the service can be replaced under it. It follows the branch `release`, writes what it finds to `/opt/<name>-updates/status.json`, and installs when a file `update-now` lies in the data folder. `server/updates.ts` reads the one and writes the other: when to install is the service's to decide, because it knows who is at work; what to install is not. `version.json` in the installed copy says which commit it is.
+
 ## The client
 
 `web/src/store.ts` holds plain cached reads and one socket. The server says which kinds of record changed, and the client reads those again; open threads are streamed. `web/src/voice.ts` holds the ship's language.
