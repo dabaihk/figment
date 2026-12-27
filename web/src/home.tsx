@@ -14,6 +14,7 @@ import { FollowUp } from './followup.tsx'
 import { Proposed } from './setup.tsx'
 import { SignIn } from './threads.tsx'
 import { CrewStatus, Greeting, LogLine, OrderBox } from './bridge.tsx'
+import { Usage } from './usage.tsx'
 import { BoardGlance } from './board.tsx'
 import { Starter } from './starter.tsx'
 import { Quartermaster } from './pip.tsx'
@@ -47,6 +48,7 @@ export function Home() {
     <PlansOut />
     {!s.captain.met && <Welcome />}
     <Greeting />
+    {s.captain.met && <Usage prompt />}
     {agents.length ? <OrderBox agents={agents} /> : <Starter />}
     <Quartermaster key={s.project.id} project={s.project.id} empty={!agents.length} />
     {items.length ? <section className={`queue2 card ${open ? 'open' : ''}`} aria-label="What needs you"><div className="ql">

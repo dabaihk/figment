@@ -66,6 +66,8 @@ Agents spend money while you are away. There are limits per run, per agent and p
 
 ## Good to know
 
+- **Optional usage sharing** is off until you agree on the Bridge or in Settings. The choice covers this installation. After a full day, at most once per 24 hours, Figment posts three booleans to `https://usage.dabai.uk/v1/usage` indicating whether the last day included a new personal Figment session, an agent run or a workflow start. Even an idle day counts. Reports include no IDs or user content. The receiving server sees the connection IP during delivery. The [collector](ops/usage.ts) keeps daily totals only. Stop sharing in Settings to prevent future reports. Past totals cannot be traced back to an installation.
+
 - Dictation uses the browser's own speech recognition, in Chrome, Edge and Safari. The browser may send the sound to its maker to turn it into text. When you stop, a small Claude model corrects misheard names and terms, which takes a moment and a little of your usage; one click undoes it. Claude Code's own dictation cannot be used here: it needs a microphone on the machine it runs on and has no interface for other programs.
 - Tested on Linux x64. The code allows for macOS, but nobody has tested it there yet.
 - Sessions are ordinary Claude Code sessions, kept where Claude Code keeps them. You can go on with them in a terminal.
