@@ -101,6 +101,26 @@ async function rights() {
   const never = await start(reach('run')); await done(never.w); check('dontAsk: network, ports and local services work', reached(never.w), last(never.w))
   await say(never.id, never.w, `outside: touch ${join(f.dir, 'never')}`); check('dontAsk: the agent is told why it may not', /cannot ask for escalated permissions/.test(last(never.w)) && !existsSync(join(f.dir, 'never')), last(never.w)); never.w.close()
 }
+/** The switch of the captain: no sandbox and no card in any mode but plan, also for sessions that are open. */
+async function full() {
+  const out = (n: string) => join(f.dir, `full-${n}`), turn = (n: string) => `does ${JSON.stringify([['run', `touch ${out(n)}-run`], ['run', reach('run').slice(5)]])}`
+  const wrote = (n: string) => existsSync(`${out(n)}-run`), set = (on: boolean) => f.api('PUT', '/api/settings', { codex_full_access: on })
+  const e = await start(`run: touch ${out('before')}`, { mode: 'acceptEdits' }); await done(e.w); check('without full access the sandbox holds', !existsSync(out('before')) && !(await f.api('GET', '/api/state')).codex.full, last(e.w))
+  // Switched on while a turn runs that still has the old policy: what it asks is a yes.
+  await f.api('POST', `/api/threads/${e.id}/send`, { text: `does ${JSON.stringify([['run', 'sleep 3'], ['outside', `touch ${out('late')}`]])}` }); await f.until('the turn', async () => e.w.list().some(i => i.tool?.input?.command === 'sleep 3'))
+  await set(true); await done(e.w, 2); check('full access reaches the turn under way', existsSync(out('late')) && !e.w.view.asks.length, last(e.w))
+  await say(e.id, e.w, turn('open')); check('and an open session', wrote('open') && e.w.list().some(i => /REACHED/.test(i.tool?.result ?? '')), e.w.list().slice(-4))
+  for (const mode of ['default', 'acceptEdits', 'auto', 'dontAsk']) {
+    const s = await start(turn(mode), { mode }); await done(s.w); check(`full access in ${mode}: files anywhere, network and services, without a card`, wrote(mode) && s.w.list().some(i => /REACHED/.test(i.tool?.result ?? '')), s.w.list().slice(-4))
+    await say(s.id, s.w, `patch: ${out(mode)}-patch`); check(`and patches outside of the folder in ${mode}`, existsSync(`${out(mode)}-patch`), s.w.list().slice(-3)); s.w.close()
+  }
+  // A branch opens a copy of a thread that began in the sandbox, in a new process.
+  const at = e.w.list().find(i => i.kind === 'text').id, branch = await f.api('POST', `/api/threads/${e.id}/fork`, { at, upTo: at }), b = await f.watch(branch.id); await f.until('the branch', async () => b.view)
+  await f.turn(b, () => f.api('POST', `/api/threads/${branch.id}/send`, { text: turn('branch') })); check('and a session that is taken up again', wrote('branch') && !b.view.asks.length, b.list().slice(-4)); b.close()
+  const p = await start(`run: touch ${join(f.work, 'planned')}`, { mode: 'plan' }); await done(p.w); check('plan still only reads', !existsSync(join(f.work, 'planned')), last(p.w)); p.w.close()
+  const secret = join(dir, 'data/full-secret.txt'); writeFileSync(secret, 'PRIVATE-CONTENT')
+  await set(false); await say(e.id, e.w, `run: touch ${out('after')}; cat ${secret}; echo tried`); check('switched off, an open session has its sandbox and its closed folders again', !existsSync(out('after')) && /tried/.test(last(e.w)) && !/PRIVATE-CONTENT/.test(last(e.w)) && e.w.view.state === 'ready', last(e.w)); e.w.close()
+}
 async function gits() {
   const tree = join(f.work, 'tree'), g = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(), repo = join(f.work, 'repo')
   mkdirSync(repo); g(repo, 'init', '-b', 'main'); g(repo, 'config', 'user.name', 't'); g(repo, 'config', 'user.email', 't@t'); writeFileSync(join(repo, 'a'), 'a'); g(repo, 'add', 'a'); g(repo, 'commit', '-m', 'first'); g(repo, 'worktree', 'add', '-b', 'side', tree)
@@ -141,7 +161,7 @@ async function closed() {
   await f.api('PUT', '/api/settings', { trust: evil }); const t = await start('hello', { cwd: evil }); await done(t.w); t.w.close(); check('and does once it is', existsSync(ran))
 }
 
-const [talked] = await Promise.all([talk(), crew(), modes()]); await rights(); await Promise.all([gits(), closed()])
+const [talked] = await Promise.all([talk(), crew(), modes()]); await rights(); await Promise.all([gits(), closed()]); await full()
 
 // Going on in a new process, and a branch, still under the limits of Figment although the home says otherwise.
 talked.w.close(); await f.stop(); f = await boot(PORT, dir, false, more)

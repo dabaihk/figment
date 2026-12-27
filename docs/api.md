@@ -70,7 +70,7 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `GET /api/updates` | Which commit runs, and the newest release: `state` is `current`, `newer`, `own`, `none`, `off` or `unknown` |
 | `PUT /api/updates` | `{ "automatic": false }` leaves new releases to you |
 | `POST /api/updates/check`, `/install` | Asks the updater to look, or to install the newest release |
-| `PUT /api/settings` | `{ "codex_credits": true }` lets the crew use bought ChatGPT credits |
+| `PUT /api/settings` | `{ "codex_credits": true }` lets the crew use bought ChatGPT credits. `{ "codex_full_access": true }` runs Codex without a sandbox and without questions, in every mode but `plan` |
 | `GET /api/proposals/<id>` | A proposal, and what it would change today |
 | `POST /api/proposals/<id>/answer` | `{ "yes": true, "note": "…" }` |
 

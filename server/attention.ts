@@ -6,6 +6,7 @@ import { all, one, run, update } from './db.ts'
 import { bus, changed } from './bus.ts'
 import { own, projects, setOwn } from './projects.ts'
 import { plain } from './plain.ts'
+import { leadHasIt, openLoops } from './loops.ts'
 import { needless, pendingAsks, Problem, projectOfThread, thread } from './threads.ts'
 
 const now = () => Date.now()
@@ -24,6 +25,7 @@ export const CARDS = {
   blocked: { level: 'decide', ask: 'What should the agent do? It is sent with the task when it runs again.', acts: { again: { label: 'Run again', note: 'may', said: 'It will run again' }, cancel: { label: 'Give up on it', note: 'may', said: 'Task canceled' } } },
   approval: { level: 'decide', ask: 'A note. It goes on with the work.', acts: { approve: { label: 'Approve', note: 'may' }, reject: { label: 'Send back', note: 'may' } } },
   setup: { level: 'decide', ask: 'A note, such as what you would rather have', acts: { accept: { label: 'Accept', note: 'may', said: 'Accepted. It is in place.' }, decline: { label: 'Decline', note: 'may', said: 'Declined. Nothing was changed.' } } },
+  loop: { level: 'decide', ask: 'A note (optional)', acts: { stop: { label: 'Keep it stopped', note: 'may', said: 'It stays stopped' }, again: { label: 'Let it go on', note: 'may', said: 'It goes on' } } },
   needs: { level: 'decide', ask: 'Your answer. The session goes on with it.', acts: { answer: { label: 'Answer', note: 'must', said: 'Sent' }, settled: { label: 'Settled', said: 'Settled' } } },
   done: read, report: read, flow: read, message: read,
 } satisfies Record<string, Sort>
@@ -87,6 +89,7 @@ export function cards(project: string): Card[] {
   }
   for (const p of all(`select * from proposals where project=? and status='open'`, project)) items.push({ ...none, key: `setup:${p.id}`, kind: 'setup', title: p.title, line: plain(p.why), since: p.created_at, agent: p.agent_id, thread: p.thread_id, body: p.why, link: `/setup/${p.id}` })
   for (const f of all('select id, name, status, error, result, ended_at from flows where project=? and unread=1', project)) items.push({ ...none, key: `flow:${f.id}`, kind: 'flow', priority: f.status === 'failed' ? 1 : 2, title: `${f.name} ${f.status === 'failed' ? 'failed' : 'is done'}`, line: plain(f.error || f.result), since: f.ended_at, body: (f.error || f.result).slice(0, 20_000), link: `/workflows/runs/${f.id}` })
+  for (const l of openLoops(project)) if (!leadHasIt(l)) items.push({ ...none, key: `loop:${l.id}`, kind: 'loop', priority: 1, title: l.title, line: plain(l.why), since: l.created_at, body: l.why, link: l.held.task ? `/tasks/${l.held.task}` : l.held.flow ? `/workflows/runs/${l.held.flow}` : l.held.order ? '/triggers' : `/workflows/${l.held.workflow}` })
   for (const m of all(`select m.*, c.kind, c.name from deliveries d join messages m on m.id=d.message_id join channels c on c.id=m.channel_id where d.reader='you' and d.read_at is null and m.project=? order by m.id desc limit 50`, project)) items.push({ ...none, key: `message:${m.id}`, kind: 'message', title: `${m.author} wrote ${m.kind === 'direct' ? 'to you' : `in #${m.name}`}`, line: plain(m.body), since: m.created_at, agent: m.author_id, body: m.body, link: `/comms/${m.channel_id}` })
   // A conversation that ended with something only the person can settle. A task that waits for them says so itself.
   const waiting = new Set(items.filter(i => CARDS[i.kind].level === 'decide').map(i => i.thread))

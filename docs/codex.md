@@ -94,6 +94,8 @@ Figment maps a mode to settings of Codex and passes on what Codex asks. It adds 
 | auto | on-request | auto_review | `figment-open` | open |
 | dontAsk | never | user | `figment-open` | open |
 
+With **full access** switched on, every mode but `plan` has policy `never`, reviewer `user` and Codex's own profile `:danger-full-access` instead, see [below](#full-access).
+
 The answer to start, resume and fork, and every change of settings, is compared with what was asked for: policy, reviewer, profile, kind of sandbox, network. If anything differs, the session ends. The settings in the Codex home do not matter then.
 
 - `default` is `untrusted` with the workspace profile, not read-only: an approved command would still run read-only and fail.
@@ -106,6 +108,20 @@ The answer to start, resume and fork, and every change of settings, is compared 
 - **A turn under way keeps the policy it began with.** After a change to `dontAsk` or `plan`, Figment refuses what the old turn still asks, and says so in the session. After a change to `auto`, cards may still come until that turn ends.
 - **Under `untrusted` the request does not say whether a command leaves the sandbox.** `reason` is only what the model wrote and may be missing; nothing else differs. The card then says that it may.
 - Rules for what may go without asking (`allow`) are refused.
+
+### Full access
+
+Settings > Codex, "Codex works with full access" (`codex_full_access`). Off unless the captain switches it on, and it counts for the whole installation.
+
+- No sandbox and no permission card in `default`, `acceptEdits`, `auto` and `dontAsk`. `plan` still only reads: it is what somebody chooses who wants nothing changed, and what a task gets when an agent with fewer rights hands it on.
+- **Nothing is closed any more.** Codex reads and changes everything the account of the service can, often root: the private folders, keys, other services, and Figment itself. What this page says about private folders, git and the network does not hold then.
+- Open sessions follow at once. A turn under way keeps its sandbox until it ends when the switch goes on, but what it asks is allowed. When the switch goes off, a turn under way keeps full access until it ends.
+- An open thread gets `sandboxPolicy: {type: "dangerFullAccess"}`, a new one the profile. **Choosing the profile for an open thread is not enough:** Codex 0.177.3 carries the `deny` rules over and keeps the sandbox, while it names the new profile.
+- The answer of Codex is compared here too: another policy, profile or sandbox ends the session.
+- A model that still asks to leave the sandbox is refused by Codex, because the policy is `never`. It is told so and runs the command plainly, which works.
+- For the rank of agents all these modes count as much as Claude's `auto`.
+- Questions of an agent, `ask_for_help` and approvals in workflows still open cards. They are not permissions.
+- It is needed for work that a sandbox cannot do: deployments, and tests that start Codex themselves. Codex in the sandbox of another Codex does not start.
 
 ### An open network opens the services of the server
 
