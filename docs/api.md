@@ -62,8 +62,13 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `POST /api/onboarding/talk` | Starts a conversation with Pip, with `answers` or `text` |
 | `GET /api/quartermaster` | What the bridge shows of Pip: the conversation that goes on, open proposals, and what Pip noticed |
 | `POST /api/quartermaster` | Says `text` to Pip in that conversation. `fresh` begins a new one |
+| `GET /api/usage?days=7` | What turns used, by program and model, in tokens and dollars. `kind` is `billed` or `estimate`; `guessed` marks a model without a known price |
+| `POST /api/plans/<claude or codex>/try` | Tries a program again whose plan had run out. `plans` in `GET /api/state` lists those |
+| `PUT /api/settings` | `{ "codex_credits": true }` lets the crew use bought ChatGPT credits |
 | `GET /api/proposals/<id>` | A proposal, and what it would change today |
 | `POST /api/proposals/<id>/answer` | `{ "yes": true, "note": "…" }` |
+
+An agent takes `"backend": "codex"` to work with Codex; empty is Claude. `model` and `effort` belong to the program and are cleared when it changes, unless they are valid there too. An agent with rules for tools allowed without asking, or with skills, is refused, and the message names them.
 
 An error has a status from 400 up and `{ "error": "…" }`.
 

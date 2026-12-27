@@ -69,7 +69,7 @@ export type Event =
   /** News of a tool call that is under way. */
   | { type: 'progress'; id: string; elapsed?: number; meta?: Record<string, any> }
   /** A turn ended. `cost` is what it added, in dollars. */
-  | { type: 'result'; id: string; ok: boolean; text: string; error: string; cost: number; ms: number; turns: number; tokensIn: number; tokensOut: number; reason?: Reason }
+  | { type: 'result'; id: string; ok: boolean; text: string; error: string; cost: number; ms: number; turns: number; tokensIn: number; /** Of those, read from the cache. */ cached: number; tokensOut: number; /** A key pays for it. Otherwise `cost` is what it would have been worth. */ billed: boolean; /** No price is known for the model. */ guessed?: boolean; model: string; reason?: Reason }
   | { type: 'status'; mode?: Mode; compacting: boolean }
   | { type: 'retry'; attempt: number; of: number }
   | { type: 'jobs'; jobs: Job[] }
@@ -134,6 +134,8 @@ export interface Driver {
   fork(id: string, o: { cwd: string; upTo?: string; title: string; busy: () => boolean; native: string; trusted: boolean; mode: Mode }): Promise<{ id: string; native: string }>
   /** The message an item belongs to, as `fork` takes it. */
   messageOf(item: string): string | undefined
+  /** The tools a session was started with, where it keeps them for life. */
+  toolsOf?(id: string): string[]
   rename(id: string, title: string, cwd: string): Promise<void>
   /** One answer from a small, quick model, without tools and without leaving a session behind. */
   once(o: { system: string; prompt: string; title: string; stop: AbortController }): Promise<string | undefined>

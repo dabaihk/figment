@@ -3,16 +3,17 @@ import { memo, useState } from 'react'
 import * as L from 'lucide-react'
 import { api, short, span, type Item } from './store.ts'
 import type { Icon } from './ui.tsx'
-import { count, EditDiff, lineDiff, Md, Plus } from './content.tsx'
+import { count, Diff, EditDiff, parseDiff, lineDiff, Md, Plus } from './content.tsx'
 
 const rel = (p: string, cwd: string) => p?.startsWith(cwd + '/') ? p.slice(cwd.length + 1) : p ?? ''
 export function describe(name: string, i: any, cwd: string): { icon: Icon; verb: string; what: string; group: string } {
   const m = /^mcp__(.+?)__(.+)$/.exec(name), v = i ?? {}
-  if (m) return m[1] === 'crew' ? { icon: { ask_for_help: L.HandHelping, side_chat: L.MessagesSquare, create_task: L.SquarePlus, file_report: L.FileText, finish_task: L.CircleCheck, review_task: L.Scale, record_metric: L.ChartLine }[m[2]] ?? L.Users, verb: { ask_for_help: 'Asked for help', side_chat: 'Side chat', create_task: 'Created a task', file_report: 'Filed a report', finish_task: 'Handed in', review_task: 'Reviewed', record_metric: 'Recorded', comment: 'Commented', team_overview: 'Looked at the team', list_tasks: 'Read the board', get_task: 'Read a task' }[m[2]] ?? m[2], what: v.need ?? v.title ?? v.request ?? v.summary ?? v.name ?? v.reason ?? String(v.task ?? ''), group: 'team actions' } : { icon: L.Plug, verb: m[2].replaceAll('_', ' '), what: m[1].replaceAll('_', ' '), group: 'tool calls' }
+  if (m) return m[1] === 'crew' ? { icon: { ask_for_help: L.HandHelping, side_chat: L.MessagesSquare, create_task: L.SquarePlus, file_report: L.FileText, finish_task: L.CircleCheck, review_task: L.Scale, record_metric: L.ChartLine }[m[2]] ?? L.Users, verb: { ask_for_help: 'Asked for help', ask_question: 'Asked', side_chat: 'Side chat', create_task: 'Created a task', file_report: 'Filed a report', finish_task: 'Handed in', review_task: 'Reviewed', record_metric: 'Recorded', comment: 'Commented', team_overview: 'Looked at the team', list_tasks: 'Read the board', get_task: 'Read a task' }[m[2]] ?? m[2], what: v.need ?? v.question ?? v.title ?? v.request ?? v.summary ?? v.name ?? v.reason ?? String(v.task ?? ''), group: 'team actions' } : { icon: L.Plug, verb: m[2].replaceAll('_', ' '), what: m[1].replaceAll('_', ' '), group: 'tool calls' }
   switch (name) {
     case 'Bash': return { icon: L.SquareTerminal, verb: 'Ran', what: v.description || v.command || '', group: 'commands' }
     case 'Read': return { icon: L.FileText, verb: 'Read', what: rel(v.file_path, cwd), group: 'reads' }
     case 'Edit': case 'MultiEdit': return { icon: L.FilePenLine, verb: 'Edited', what: rel(v.file_path, cwd), group: 'edits' }
+    case 'Patch': return { icon: L.FilePenLine, verb: 'Edited', what: (v.files ?? []).map((f: string) => rel(f, cwd)).join(', '), group: 'edits' }
     case 'Write': return { icon: L.FilePlus2, verb: 'Wrote', what: rel(v.file_path, cwd), group: 'edits' }
     case 'NotebookEdit': return { icon: L.FilePenLine, verb: 'Edited', what: rel(v.notebook_path, cwd), group: 'edits' }
     case 'Glob': return { icon: L.FolderSearch, verb: 'Looked for', what: v.pattern ?? '', group: 'searches' }
@@ -37,6 +38,7 @@ export function ToolInput({ name, input, cwd }: { name: string; input: any; cwd:
   if (name === 'Edit') return <EditDiff before={input.old_string ?? ''} after={input.new_string ?? ''} />
   if (name === 'MultiEdit') return <>{input.edits?.map((e: any, i: number) => <EditDiff key={i} before={e.old_string ?? ''} after={e.new_string ?? ''} />)}</>
   if (name === 'Write') return /\.md$/.test(input.file_path ?? '') ? <Md text={input.content ?? ''} cwd={cwd} /> : <EditDiff before="" after={input.content ?? ''} />
+  if (name === 'Patch') { const lines = parseDiff(input.diff ?? ''); return lines.length ? <Diff lines={lines} /> : <pre className="out">{input.diff || (input.files ?? []).join('\n')}</pre> }
   if (name === 'Agent' || name === 'Task') return <div className="out" style={{ whiteSpace: 'normal' }}><Md text={input.prompt ?? ''} /></div>
   if (name === 'mcp__crew__file_report') return <Md text={input.body ?? ''} />
   if (['Read', 'Glob', 'ExitPlanMode'].includes(name)) return Object.keys(input).length > 1 ? <pre className="out">{JSON.stringify(input, null, 1)}</pre> : null

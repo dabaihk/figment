@@ -2,13 +2,14 @@
 
 How `server/drivers/codex.ts` drives Codex, and what was measured on the way. Measured with codex-cli 0.177.3 on Linux, as root. `app-server` is marked experimental, so check this page again after an update of Codex. The driver warns in the log when another version is installed.
 
-State: the server can do it, the page does not offer it. There is no sign-in, no crew and no price yet.
+State: the person and the crew can use it, with a ChatGPT login. There is no API key yet.
 
 ## Process and home
 
 - One `codex app-server` per live session, started through `server/processes.ts`, about 49 MB when idle.
 - Figment has its own Codex home, `FIGMENT_CODEX_HOME`, by default `<data>-codex`, mode 0700. `~/.codex` is never read, copied or changed: Codex writes to its home, and two homes with one refresh token can sign each other out.
 - No key goes into the environment. Codex wrote one into a file in `shell_snapshots`.
+- Plugins and the apps of the ChatGPT account are switched off (`--disable plugins`, `remote_plugin`, `apps`). They would act outside of the sandbox, and Codex fetched a repository of plugins from GitHub at every start, with a `git` that outlived it.
 - Types: `codex app-server generate-ts --experimental --out <dir>`. `server/drivers/codex-types/index.ts` holds the fields the driver uses, cut down by hand.
 
 ## Protocol
@@ -28,6 +29,42 @@ One JSON object per line. Requests `{id,method,params}`, answers `{id,result}` o
 - Limits come as windows with `windowDurationMins`. They are kept in the setting `limits:codex`, one entry per length of window, and the models in `models:codex`, apart from Claude's.
 - A reached limit is a turn with `status: failed` and `codexErrorInfo: usageLimitExceeded`. The driver passes on a neutral `reason`: `limit`, `signin`, `context`, `overloaded` or `sandbox`.
 - Crew tools are `dynamicTools` in the namespace `crew`. They are fixed when the thread starts and survive resume and fork. A tool that is gone is answered with `success: false`. `ask_question` exists only here and opens the question card.
+
+## Sign-in
+
+- Only ChatGPT. Each session asks `account/read` first: anything but `chatgpt` ends it with a plain message.
+- `account/login/start` with `chatgptDeviceCode` gives an address and a code, `account/login/completed` the end, `account/login/cancel` stops it. The process for it belongs to no session and ends with the sign-in, or after 20 minutes. A restart of Figment ends it as well.
+- The code is in memory only. It goes to the page through `/api/codex`, as does the address of the account; `/api/state` has neither.
+- Without `auth.json` in the Codex home nobody is signed in, so no process is started to ask.
+- Tested with made-up answers (`test/mock-login.ts`), not yet with a real login.
+
+## What the page shows
+
+- Models and efforts come from `model/list` and are kept apart from Claude's. The server checks both against that list.
+- Limits have the name of their length: 10080 minutes is a week. With the plan used up, the session says until when, and says so if Codex goes on with bought credits.
+- Tokens stand where Claude sessions show dollars. Those that go in include the cached ones. The dollars of a run of the crew are marked as an estimate.
+
+## The crew
+
+The captain chooses the program for each agent; Claude is the default. What is built in, such as the log keeper and the quartermaster, stays on Claude, and so does dictation.
+
+- **Rules and skills.** An agent with rules for what may go without asking, or with skills given to it or to the whole crew, cannot be saved or started on Codex. `skills/extraRoots/set`, `skills/list` and the input item `skill` were not tried, so nothing shows yet that an agent would see only its own.
+- **Tools.** They are fixed when a session starts. The record keeps their names, and a session without `finish_task` and `review_task` is not taken up for a task.
+- **Change of program.** The next task starts a new session, with the brief, the comments, the earlier runs, and what was done in the old session.
+- **Reviewer.** `approvalsReviewer` stays `user` for `auto` as well. `auto_review` was not tried.
+- **Hooks.** Standing orders hear `Stop`, `PostToolUse` and `PostToolUseFailure` from Codex, with `Bash` and `Patch` as tools.
+
+### Dollars
+
+Codex reports tokens only. `inputTokens` holds the cached ones, `outputTokens` the reasoning, and both together are `totalTokens`. `server/prices.ts` has the prices of OpenAI per model, with source and date; a model that is not there counts as the dearest one and is marked `guessed`. Requests over 272,000 tokens cost more where the page says so. Of the two prices for writing to the cache the lower one is taken, because Codex does not say which applies.
+
+**The tokens of a step come after its commands have ended.** So the budget of a run interrupts the turn one step late, and a command that runs long is not cut short by it. The same holds for the limits of the plan below.
+
+### When the plan runs out
+
+- Known from a window at 100 %, from `rateLimitReachedType` or `spendControlReached`, or from a turn refused with `usageLimitExceeded`. With several windows used up, the latest reset counts; without a time it is tried again after 30 minutes.
+- Codex would go on with bought credits. The crew stops at 100 % instead, unless "The crew may use ChatGPT credits" is on. A step under way may still end, and one more may begin. The captain's own sessions are not stopped.
+- "Try now" on the bridge forgets what was told before. What Codex tells next counts again.
 
 ## The record
 
@@ -51,6 +88,20 @@ Codex shows a thread only while it runs, so the driver keeps a record: `<data>/c
 - **Under `untrusted` the request does not say whether a command leaves the sandbox.** `reason` is only what the model wrote and may be missing; nothing else differs. The card then says that it may.
 - Rules for what may go without asking (`allow`) are refused.
 - The network is off, also to 127.0.0.1.
+
+### Proof
+
+Tried through Figment as it runs, with its own data folder and Codex home, the real Codex 0.177.3 and a stand-in for the model.
+
+| Point | How it was tested | Result |
+|---|---|---|
+| a) Cards reach the bridge | `test/codexpages.test.ts` in a browser, `test/codex.test.ts` through the API: a command and a patch in `default`, a command that leaves the sandbox in `acceptEdits`, a question; allowed, allowed for the session, refused, stopped | Works. "For the session" is not asked again there, and is asked in another session. After a no the turn goes on. The card of a patch shows the change |
+| b) A card that waits long | `node test/codex-wait.ts 11`, by hand: a command, `ask_for_help` and `ask_question` left open for 11 minutes, then answered | Works. All three turns went on. Longer was not tried |
+| c) Private folders | `test/codex.test.ts` and `test/codex-limits.test.ts`: stand-ins for every closed entry, with `cat`, with patches that add, change, overwrite and remove, through links to the file and to its folder, and with a command let out of the sandbox | **Failed at first:** an allowed patch could put a new file into a closed folder. Now Figment refuses such a patch without asking. All pass |
+| d) Commits | `test/codex.test.ts`: from a worktree and from a normal checkout, then writing to `hooks`, `config`, `.git`, `gitdir` and `commondir` | Commits work, the rest stays closed |
+| e) Restart | `test/codex-restart.test.ts`: the service stopped, and killed, during a command and with a card open | No Codex process is left once the service is back. Both sessions go on; the card is gone |
+
+**Codex writes an allowed patch without its sandbox.** `deny` does not hold there. So the driver looks where each file would land, links included, and refuses what is private, for `deny` and `read` alike. What remains: a program already running in the sandbox could swap a folder for a link between the yes and the write. That needs the yes of a person at that very moment.
 
 ### Private folders
 
@@ -77,4 +128,4 @@ The list is `server/private.ts`, for both programs. For Codex:
 
 ## Tests
 
-`test/codex.test.ts` runs the real Codex against `test/mock-openai.ts`. It is skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.
+`test/codex.test.ts`, `codex-limits`, `codex-restart`, `codexcrew` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.

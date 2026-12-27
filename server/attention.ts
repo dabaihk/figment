@@ -113,7 +113,7 @@ export function queue(project: string) {
 /** What the team settled by itself since the person last said they were caught up. */
 export function digest(project: string) {
   const from = Math.max(own(project, 'caught_up', 0), now() - 7 * 86_400_000)
-  const runs = all(`select r.*, t.kind, t.created_by, t.title, t.priority, a.name agent_name from runs r join tasks t on t.id=r.task_id left join agents a on a.id=r.agent_id where t.project=? and r.ended_at>=? and t.kind<>'journal' order by r.id desc`, project, from)
+  const runs = all(`select r.*, t.kind, t.created_by, t.title, t.priority, a.name agent_name from runs r join tasks t on t.id=r.task_id left join agents a on a.id=r.agent_id where t.project=? and r.ended_at>=? and t.kind<>'journal' and coalesce(r.outcome,'')<>'waiting' order by r.id desc`, project, from)
   const waits = all('select * from waits where project=? and coalesce(ended_at, ?)>=?', project, now(), from), reached = new Set(waits.filter(w => w.key.startsWith('task:')).map(w => Number(w.key.slice(5))))
   const asked = new Set(waits.filter(w => w.key.startsWith('ask:') && w.task_id).map(w => w.task_id))
   const alone = runs.filter(r => !reached.has(r.task_id) && !asked.has(r.task_id))

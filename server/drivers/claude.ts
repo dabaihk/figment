@@ -36,7 +36,7 @@ class ClaudeSession implements Session {
   private inbox = new Inbox()
   private closed = false; private stderr = ''; private costSeen = 0
   /** The login pays for it, and not a key. */
-  private login = key.login; private refused = ''
+  private login = key.login; private refused = ''; private model = ''; private spentPlan = false
   /** Notes that were added and not yet answered. */
   private notes = 0
   /** The parts of the message that is being written, by their place in it, and those that have come whole or were cut off. */
@@ -133,7 +133,12 @@ class ClaudeSession implements Session {
     }
     if (m.type === 'user') { if (!m.isReplay) this.items(toItems(m).map(i => ['put', i])); return }
     if (m.type === 'tool_progress') return this.on({ type: 'progress', id: m.tool_use_id, elapsed: m.elapsed_time_seconds })
-    if (m.type === 'rate_limit_event') return this.on({ type: 'limit', name: m.rate_limit_info.rateLimitType ?? 'other', info: m.rate_limit_info })
+    if (m.type === 'rate_limit_event') {
+      // A key has limits of its own, which are not those of a plan.
+      this.spentPlan = this.login && m.rate_limit_info.status === 'rejected'
+      return this.on({ type: 'limit', name: m.rate_limit_info.rateLimitType ?? 'other', info: { ...m.rate_limit_info, key: !this.login } })
+    }
+    if (m.type === 'system' && m.subtype === 'init') this.model = m.model ?? ''
     // A note is answered with an empty result of its own, and so is word of a job from before a restart. Neither is a turn.
     if (m.type === 'result' && !m.num_turns && !m.is_error) { if (m.origin?.kind === 'task-notification') return; if (this.notes) { this.notes--; return } }
     if (m.type === 'result') return this.finish(m)
@@ -170,7 +175,8 @@ class ClaudeSession implements Session {
     this.on({
       type: 'result', id: m.uuid, ok: !failed, text: m.subtype === 'success' ? m.result ?? '' : '',
       error: failed ? (m.errors?.join('\n') || m.result || m.subtype.replaceAll('_', ' ')) : '', cost, ms: m.duration_ms, turns: m.num_turns ?? 0,
-      tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), tokensOut: u.output_tokens ?? 0,
+      tokensIn: (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0), cached: u.cache_read_input_tokens ?? 0, tokensOut: u.output_tokens ?? 0,
+      billed: !this.login, model: this.model, reason: failed && this.spentPlan ? 'limit' : undefined,
     })
   }
   private ask(tool: string, input: any, o: any): Promise<PermissionResult> {

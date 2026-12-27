@@ -14,7 +14,7 @@ export function performance(project: string, days = 30) {
   const day = (ms: number) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime() }
   const today = day(Date.now()), daysList = Array.from({ length: days }, (_, i) => day(today - (days - 1 - i) * DAY + DAY / 2))
   const people = agents(project).map(a => {
-    const mine = runs.filter(r => r.agent_id === a.id), ended = mine.filter(r => r.ended_at && r.outcome !== 'stopped'), work = ended.filter(r => r.kind === 'task')
+    const mine = runs.filter(r => r.agent_id === a.id), ended = mine.filter(r => r.ended_at && !['stopped', 'waiting'].includes(r.outcome)), work = ended.filter(r => r.kind === 'task')
     const judged = work.filter(r => r.verdict), rated = work.map(r => r.rating != null ? r.rating * 20 : r.score).filter((v): v is number => v != null)
     const accepted = judged.length ? judged.filter(r => r.verdict === 'accepted').length / judged.length : null
     const reliable = ended.length ? ended.filter(r => r.status === 'succeeded' && r.outcome !== 'blocked').length / ended.length : null
@@ -53,5 +53,7 @@ export function timeline(project: string, from: number, to: number) {
 export function spend() {
   const d = new Date(); d.setHours(0, 0, 0, 0)
   const sum = (q: string, ...a: any[]) => one<{ c: number }>(q, ...a)!.c
-  return { teamToday: sum('select coalesce(sum(cost),0) c from runs where started_at>=?', d.getTime()), team7: sum('select coalesce(sum(cost),0) c from runs where started_at>=?', d.getTime() - 6 * DAY), runsToday: sum('select count(*) c from runs where started_at>=?', d.getTime()) }
+  return { teamToday: sum('select coalesce(sum(cost),0) c from runs where started_at>=?', d.getTime()), team7: sum('select coalesce(sum(cost),0) c from runs where started_at>=?', d.getTime() - 6 * DAY), estimatedToday: sum(`select coalesce(sum(cost),0) c from usage where kind='estimate' and run_id is not null and at>=?`, d.getTime()), estimated7: sum(`select coalesce(sum(cost),0) c from usage where kind='estimate' and run_id is not null and at>=?`, d.getTime() - 6 * DAY), runsToday: sum('select count(*) c from runs where started_at>=?', d.getTime()) }
 }
+/** What turns used, by program, model, and whether the dollars were billed or are an estimate. */
+export const usage = (project: string, from: number) => all(`select u.backend, u.model, u.kind, max(u.guessed) guessed, count(*) turns, sum(u.tokens_in) tokens_in, sum(u.cached) cached, sum(u.tokens_out) tokens_out, sum(u.cost) cost from usage u left join agents a on a.id=u.agent_id left join threads t on t.id=u.thread_id where u.at>=? and coalesce(a.project, nullif(t.project,''), 'main')=? group by 1,2,3 order by cost desc`, from, project)

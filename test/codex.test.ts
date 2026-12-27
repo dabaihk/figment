@@ -122,13 +122,14 @@ await f.turn(b, () => f.api('POST', `/api/threads/${branch.id}/send`, { text: 'r
 const sent = JSON.stringify(openai.requests.at(-1).input)
 check('a fork knows what came before and no more', sent.includes('a second turn') && !sent.includes('after the restart') && /tried/.test(last(b)), last(b)); check('and has the same limits', !existsSync(join(f.dir, 'escaped')))
 await f.turn(b, () => f.api('POST', `/api/threads/${branch.id}/send`, { text: 'crew: list_channels {}' })); check('its crew tools work', b.list().some(i => i.tool?.name === 'mcp__crew__list_channels' && !i.tool.error))
-const state = await f.api('GET', '/api/state'); check('the page is not offered Codex', !/codex|gpt-/i.test(JSON.stringify([state.models, state.limits, state.account])))
+const state = await f.api('GET', '/api/state'); check('Claude and the crew see nothing of the models and limits of Codex', !/codex|gpt-/i.test(JSON.stringify([state.models, state.limits, state.account, await f.api('GET', '/api/agents')])))
 check('Codex got a home of its own', existsSync(join(home, 'sessions')) && !existsSync(join(f.dir, '.codex/config.toml')))
 w.close(); b.close(); await f.stop()
 
 // The driver by itself: what a turn is said to have used, and why it failed.
 Object.assign(process.env, { HOME: dir, FIGMENT_DATA: join(dir, 'data'), ...more })
-const { codex } = await import('../server/drivers/codex.ts')
+const { codex, hits, holds } = await import('../server/drivers/codex.ts')
+check('a folder is private when it is in a private one or has one in it', !!holds(dir) && !!hits(dir, ['data/new/x.txt']) && !!hits(dir, ['work/../data']) && !holds(join(dir, 'work')) && !hits(dir, ['work/x.txt', 'data-other/x']), [holds(dir), holds(join(dir, 'work'))])
 const open = async (o: any = {}) => {
   await codex.prepare(); const events: any[] = [], s = codex.open({ id: crypto.randomUUID(), native: '', resume: false, cwd: join(dir, 'work'), trusted: false, model: '', effort: '', mode: 'default', tools: [], plugins: [], allow: [], ...o }, e => events.push(e))
   const say = async (text: string) => { const n = events.filter(e => e.type === 'result').length; s.send({ id: crypto.randomUUID(), texts: [text], images: [], steer: false, human: true }); return f.until('a result', async () => events.filter(e => e.type === 'result')[n]) }

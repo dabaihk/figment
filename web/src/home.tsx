@@ -7,6 +7,7 @@ import { Welcome } from './captain.tsx'
 import { agentIcon, Avatar, Button, Empty, Link, Loading, Menu, PRIORITY, Stars, StatusChip, Tiles, useAgents, useAppState, useEveryone, type Agent, type Icon } from './ui.tsx'
 import { AskCard } from './asks.tsx'
 import { Md } from './content.tsx'
+import { PlansOut } from './codex.tsx'
 import { say } from './voice.ts'
 import { FollowUp } from './followup.tsx'
 import { Proposed } from './setup.tsx'
@@ -42,6 +43,7 @@ export function Home() {
   const Row = (x: QItem) => { const [I, l] = KIND[x.kind] ?? KIND.other; return <button type="button" key={x.key} className={`qi ${x.key === cur?.key ? 'on' : ''}`} aria-current={x.key === cur?.key} onClick={() => { setAt(x.key); setOpen(true) }}><span className={`sq ${x.level}`}><I size={16} /></span><span className="grow"><b className="clip">{x.title}</b><small className="clip">{x.line || l}</small></span><span className="qm">{x.priority < 2 && <span className={`pr p${x.priority}`}>{PRIORITY[x.priority]}</span>}<time>{ago(x.since)}</time>{who(x.agent) && <Avatar agent={who(x.agent)} size={18} />}</span></button> }
   return <div className="page wide">
     {!s.account?.signedIn && <div style={{ marginBottom: 18 }}><SignIn /></div>}
+    <PlansOut />
     {!s.captain.met && <Welcome />}
     <Greeting />
     {agents.length ? <OrderBox agents={agents} /> : <Starter />}
