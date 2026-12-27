@@ -124,6 +124,7 @@ A task is the unit of work. The unit of what passes between the crew and you is 
 | `approval` | The approval step of a workflow | Approve, send back | The workflow is stopped or goes back |
 | `setup` | `propose_setup` | Accept, decline | A later proposal of the same conversation replaces it |
 | `needs` | A conversation that ended with something for you | Answer, settled | You write there, or archive it |
+| `loop` | Work that went round in a circle and was stopped | Keep it stopped (gives up on the task, switches the order off), let it go on | You start the task, change the order or resume the run yourself |
 | `done`, `report`, `flow`, `message` | Results and messages | Read | You open or answer it |
 
 The steps are the same for all: it **appears**, may be **snoozed**, and is **settled** by you or **withdrawn** because what it stood for moved on. There is nothing to archive or delete: the record behind it stays where it belongs, on the task, the proposal, the run or the conversation, with your decision and note. An awake review, blocked or finished card groups its eligible reports by run. Each report has its own read receipt. Previewing it, settling the task and handing work on leave that receipt alone. Opening the full report or explicitly marking it read acknowledges it. An eligible unread report appears on its own when the parent leaves the queue or is snoozed.
@@ -175,6 +176,14 @@ A question in a dialog, a task in review or blocked, and an approval in a workfl
 ## What keeps the loop from running away
 
 Dollars per run, per agent and for all automatic work in a day; minutes per run; runs at once; fires per hour for a standing order; five hand-offs in a chain; three rounds of review before it comes to you; twenty new tasks per run; two interrupted runs before a task waits for you. What a run under way may still spend counts as spent before another starts.
+
+**Work that goes round in a circle** is stopped, and somebody is asked to step in (`server/loops.ts`). A task or a run of a workflow that no person started keeps what it came from (`cause`), so the way that led to it can be read back. A circle is found when an agent, a standing order or a workflow is about to be started for the third time on one such way, or for the second time where the chain has reached its limit anyway. Work that only comes often is no circle; the fires per hour limit that. A hook call carries no history, so a circle through one is only slowed by that limit, and messages between agents end at the limit of the chain.
+
+| What goes round | What stops | Who is asked |
+| --- | --- | --- |
+| Agents that hand each other tasks | The new task waits in the inbox | The lead of one of the two, if on duty and not part of the circle, with `settle_loop`. Then the captain, if the lead does not decide, or let the same circle go on within the last day |
+| A standing order that sets itself off | The order starts nothing until there is an answer | The captain |
+| A workflow that starts itself, or steps that send work back up to the limit of rounds | The run | The captain |
 
 ## Sessions that another program has open
 

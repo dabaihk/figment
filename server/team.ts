@@ -15,6 +15,7 @@ import { allowed } from './files.ts'
 import { stillRunning } from './processes.ts'
 import { chosen, isPaid, mend, NAME, route, standard, stopped } from './backends.ts'
 import { outUntil, ranOut, usesCredits } from './plans.ts'
+import { circleOf, circling, closeLoops, decided, hold, leadHadIt, loopById, route as wayOf, type Loop } from './loops.ts'
 import { BACKENDS, isBackend, programOf as program, type Backend, type Program } from './drivers/index.ts'
 import { capacity, checkChoice, extensions, knows, models, externalOf, hasRoom, Problem, startThread, thread, MODES, type Thread, type TurnResult } from './threads.ts'
 
@@ -159,7 +160,7 @@ export function updateTask(id: number, body: any, by = 'you') {
   if (old.status === 'running' && p.status && p.status !== 'running') void stopRun(old.last_run, p.status)
   update('tasks', 'id', id, { ...p, updated_at: Date.now(), ...(p.status === 'done' && old.status !== 'done' ? { done_at: Date.now() } : {}) })
   const t = taskById(id)
-  if (p.status && t.status !== old.status) moved(t, by)
+  if (p.status && t.status !== old.status) { if (old.status === 'inbox') closeLoops(`task:${id}`); moved(t, by) }
   if (p.status === 'done' && old.status === 'review' && by === 'you') judge(old.last_run, 'accepted', 'you')
   changed('tasks'); void dispatch()
   return t
@@ -206,6 +207,26 @@ export function review(id: number, verdict: 'accept' | 'reject', note = '', by =
 export function rate(runId: number, rating: number) {
   if (!(rating >= 1 && rating <= 5)) throw new Problem('A rating is between 1 and 5.')
   update('runs', 'id', runId, { rating: Math.round(rating) }); changed('runs', 'tasks')
+}
+
+// ---------------------------------------------------------------- work that goes round in a circle
+/** A task that agents hand each other in a circle waits in the inbox. The lead of those in it looks first, if there is one outside of it. */
+function askAbout(t: any, way: string[], from: any) {
+  const inIt = new Set(way), circle = circleOf(way), title = `Work goes round: ${t.title}`, why = `Agents hand each other work in a circle, so ${tag(t.id)} was not started.\n\nThe way it went: ${wayOf(way)}`
+  const id = hold({ project: t.project, who: `task:${t.id}`, circle, title, why, held: { task: t.id } })
+  const lead = !leadHadIt(t.project, circle) && [from, agentById(t.agent_id)].map(a => a?.reports_to && one('select * from agents where id=? and enabled=1 and archived=0', a.reports_to)).find(a => a && !inIt.has(`agent:${a.id}`))
+  if (!lead) return 'the captain'
+  const ask = createTask({ title: `Step in: ${t.title}`, agent_id: lead.id, priority: Math.min(1, t.priority), acceptance: 'settle_loop was called with a reason.',
+    brief: `${why}\n\nFind out why it does not come to an end: read ${tag(t.id)} and the tasks before it with get_task. Then call settle_loop for loop ${id}. Let it go on only if you see why the next round will end it, and say in the reason what has to be different; ${tag(t.id)} gets it as a comment. Otherwise stop it. If the captain has to decide, finish without calling it: the captain is asked then.\n\n## The task that waits\n${t.brief || t.title}` }, 'figment', { kind: 'checkin', depth: t.depth, project: t.project })
+  update('loops', 'id', id, { lead_task: ask.id }); changed('attention'); return lead.name as string
+}
+/** Lets a task that was held back go on, as if a person had handed it out, or gives up on it. */
+export function settleTask(l: Loop, again: boolean, by: string, note = '') {
+  const id = l.held.task!
+  decided(l, again, by, note); comment(id, by, note)
+  if (again) update('tasks', 'id', id, { cause: '', depth: 0 })
+  updateTask(id, { status: again ? 'ready' : 'canceled' }, by)
+  if (by === 'you' && l.lead_task && one('select status from tasks where id=?', l.lead_task)?.status === 'ready') updateTask(l.lead_task, { status: 'canceled' })
 }
 
 // ---------------------------------------------------------------- the prompt an agent works from
@@ -521,7 +542,9 @@ function crewTools(t: Thread) {
       const assignee = findAgent(t.project, a.agent)
       // A chain of agents creating work for agents stops here and waits for the person.
       const tooDeep = depth > MAX_DEPTH, tooMuch = !!assignee && outranks(assignee, t)
-      const n = createTask({ title: a.title, brief: a.brief, acceptance: a.acceptance, agent_id: assignee?.id, priority: a.priority ?? 2, depends: (a.waits_for ?? []).map(here), status: tooDeep || tooMuch ? 'inbox' : undefined, parent_id: from?.kind === 'task' ? from.id : undefined }, author(), { depth, project: t.project })
+      const cause = l ? `task:${l.taskId}` : '', way = assignee && !tooMuch ? circling(`agent:${assignee.id}`, cause, tooDeep) : undefined
+      const n = createTask({ title: a.title, brief: a.brief, acceptance: a.acceptance, agent_id: assignee?.id, priority: a.priority ?? 2, depends: (a.waits_for ?? []).map(here), status: tooDeep || tooMuch || way ? 'inbox' : undefined, parent_id: from?.kind === 'task' ? from.id : undefined }, author(), { depth, cause, project: t.project })
+      if (way) return `Created ${tag(n.id)}, but it was not started: this work goes round in a circle (${wayOf(way)}). ${askAbout(n, way, me())} was asked to step in. Do not hand it out again in another way.`
       return `Created ${tag(n.id)}${tooDeep ? '. It waits in the inbox, because it is too many hand-offs away from a person.' : tooMuch ? `. It waits in the inbox: ${assignee!.name} may do more without asking than you may, so the person has to start it.` : n.status === 'ready' ? `, assigned to ${assignee!.name}.` : ' in the inbox.'}`
     })),
     tool('comment', 'Adds a comment to a task.', { task: taskId, body: z.string() }, guard(a => { comment(here(a.task), author(), a.body); return 'Added.' })),
@@ -559,6 +582,13 @@ function crewTools(t: Thread) {
       if (choices.length && a.outcome === 'done' && !choice) throw new Problem(`Set choice to one of: ${choices.join(', ')}.`)
       l.finish = { ...a, choice }; return 'Handed in. End your turn now.'
     })),
+    tool('settle_loop', 'Decides about work that went round in a circle and was stopped, when you were asked to step in.', { loop: z.number().int().describe('Its number, as in your task'), go_on: z.boolean().describe('true lets the task that waits start, false gives up on it'), reason: z.string().describe('Why, and if it goes on, what has to be different this time') },
+      guard(a => {
+        const l = loopById(a.loop), cur = mine()
+        if (!l || !cur || l.lead_task !== cur.taskId) throw new Problem('You can only settle the loop you were asked about, while it still waits.')
+        if (!a.reason.trim()) throw new Problem('Give the reason.')
+        settleTask(l, a.go_on, author(), a.reason); return a.go_on ? 'It goes on.' : 'It stays stopped.'
+      })),
     tool('review_task', 'Accepts another agent\'s work or sends it back.', { task: taskId, verdict: z.enum(['accept', 'reject']), score: z.number().int().min(0).max(100).describe('Quality of the work: 90 or more is excellent, 70 is acceptable, below 50 is poor'), reason: z.string().describe('What was checked; for a rejection, exactly what to change') },
       guard(a => {
         const l = mine(), cur = l ? taskById(l.taskId) : undefined

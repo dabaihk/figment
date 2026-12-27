@@ -13,6 +13,7 @@ import { Problem } from './threads.ts'
 import { callerOf, guard, MAX_DEPTH, toolsForAll } from './team.ts'
 import { cancelTask, lines, nodeType, outcomeOf, type Done, type Edge, type Graph, type Node } from './nodes.ts'
 import { TEMPLATES } from './templates.ts'
+import { circleOf, circling, closeLoops, hold, isHeld, route } from './loops.ts'
 
 const MAX_NODES = 100, MAX_TEXT = 60_000
 // ---------------------------------------------------------------- drawings
@@ -79,13 +80,22 @@ export function flowPage(id: number) {
   if (f.unread) { update('flows', 'id', id, { unread: 0 }); changed('attention', 'flows') }
   return { ...f, graph: read(f.graph), edges: JSON.parse(f.edges), cost: cost(id), billed: one<{ c: number }>(BILLED, id)!.c, steps: all('select s.*, t.status task_status, (select thread_id from runs r where r.task_id=t.id order by r.id desc limit 1) thread_id from steps s left join tasks t on t.id=s.task_id where s.flow_id=? order by s.id', id) }
 }
-/** `input.text` is what it should work on; the rest answers what the start asks for. */
-export function startFlow(id: string, input: Record<string, any> = {}, by = 'you', depth = 0): number {
+/** The run that a run inside another belongs to in the end. */
+const outermost = (id: number): number => { const f = flowById(id); return f.started_by.startsWith('flow:') ? outermost(Number(f.started_by.slice(5))) : id }
+/** `input.text` is what it should work on; the rest answers what the start asks for. `origin` is what led to it, if that was no person. */
+export function startFlow(id: string, input: Record<string, any> = {}, by = 'you', depth = 0, origin: { cause?: string; trigger_id?: string } = {}): number {
   const w = workflowById(id)
   if (w.problems.length) throw new Problem(`It cannot start yet. ${w.problems[0].text}`)
+  const way = by === 'you' ? undefined : circling(`workflow:${id}`, origin.cause ?? '', depth > MAX_DEPTH)
+  if (way) {
+    // A run inside another cannot go on by itself, so the outer one is what is taken up again.
+    const outer = by.startsWith('flow:') ? outermost(Number(by.slice(5))) : undefined
+    hold({ project: w.project, who: outer ? `flow:${outer}` : `workflow:${id}`, circle: circleOf(way), title: `“${w.name}” goes round in a circle`, why: `It was about to start again as a result of itself, so it was stopped.\n\nThe way it went: ${route(way)}`, held: outer ? { flow: outer } : { workflow: id, input, by } })
+    if (depth <= MAX_DEPTH) throw new Problem(`“${w.name}” goes round in a circle, so it was not started again. The captain was asked to look at it.`)
+  }
   if (depth > MAX_DEPTH) throw new Problem('This chain of automatic work is too long. It may be feeding itself.')
   const given = Object.fromEntries(Object.entries(input).slice(0, 40).map(([k, v]) => [k, String(v ?? '').slice(0, MAX_TEXT)]))
-  const flow = insert('flows', { workflow_id: id, project: w.project, name: w.name, graph: w.graph, input: given, started_by: by, depth, max_rounds: w.max_rounds, budget: w.budget, created_at: Date.now() })
+  const flow = insert('flows', { workflow_id: id, project: w.project, name: w.name, graph: w.graph, input: given, started_by: by, ...origin, depth, max_rounds: w.max_rounds, budget: w.budget, created_at: Date.now() })
   emit('flow.started', `${w.name} started`, { flow, workflow: id, depth, project: w.project }, by)
   enter(flow, w.graph.nodes.find((n: Node) => n.type === 'start')!, [given.text, ...w.asks.map((k: string) => given[k] && `${k}: ${given[k]}`)].filter(Boolean).join('\n\n'))
   return flow
@@ -110,7 +120,7 @@ function enter(id: number, node: Node, input: string) {
   try {
     const type = nodeType(node.type); if (!type) throw new Problem('The plugin that brought this step is gone.')
     if (f.budget > 0 && cost(id) >= f.budget) throw new Problem(`The limit of $${f.budget} for one run is reached.`)
-    const r = type.start({ flow: f, step, node, data: node.data, input: input.slice(0, MAX_TEXT), fill: filler(f, input), startFlow: (w, text) => { if (workflowById(w).project !== f.project) throw new Problem('That workflow belongs to another project.'); return startFlow(w, { text }, `flow:${id}`, f.depth + 1) } })
+    const r = type.start({ flow: f, step, node, data: node.data, input: input.slice(0, MAX_TEXT), fill: filler(f, input), startFlow: (w, text) => { if (workflowById(w).project !== f.project) throw new Problem('That workflow belongs to another project.'); return startFlow(w, { text }, `flow:${id}`, f.depth + 1, { cause: `flow:${id}` }) } })
     if ('port' in r) return leave(step, r)
     update('steps', 'id', step, { task_id: r.task_id, child_id: r.child_id, due_at: r.due_at, status: r.person ? 'asking' : 'running' })
     if (r.person) changed('attention')
@@ -137,7 +147,11 @@ function leave(id: number, r: Done, fatal = false) {
 /** Back to an earlier step: everything from there on is done anew. */
 function round(f: any, g: Graph, back: Set<string>, e: Edge, output: string) {
   const target = g.nodes.find(n => n.id === e.to)!, forward = g.edges.filter(x => !back.has(x.id)), redo = reachable(g, e.to, forward)
-  if (one<{ n: number }>(`select count(*) n from steps where flow_id=? and node=? and status<>'skipped'`, f.id, e.to)!.n > f.max_rounds) return finish(f.id, 'failed', `${target.name} was sent back ${f.max_rounds} times, which is the limit. The last word was: ${output.slice(0, 400)}`)
+  if (one<{ n: number }>(`select count(*) n from steps where flow_id=? and node=? and status<>'skipped'`, f.id, e.to)!.n > f.max_rounds) {
+    const from = g.nodes.find(n => n.id === e.from)!.name, why = `${target.name} was sent back ${f.max_rounds} times, which is the limit. The last word was: ${output.slice(0, 400)}`
+    if (!f.started_by.startsWith('flow:')) hold({ project: f.project, who: `flow:${f.id}`, title: `${f.name}: work bounces between ${target.name} and ${from}`, why: `${why}\n\nLet it go on to give it ${workflowRounds(f)} more.`, held: { flow: f.id } })
+    return finish(f.id, 'failed', why)
+  }
   const before = current(f.id), old = before.get(e.to), ways = JSON.parse(f.edges)
   for (const n of redo) { const s = before.get(n); if (s) { update('steps', 'id', s.id, { stale: 1 }); halt(s) } }
   for (const x of forward) if (redo.has(x.from)) delete ways[x.id]
@@ -182,7 +196,7 @@ function halt(s: any) {
 function finish(id: number, status: 'done' | 'failed' | 'stopped', error = '', result = '') {
   const f = flowById(id); if (f.status !== 'running') return
   const inner = f.started_by.startsWith('flow:')
-  update('flows', 'id', id, { status, error, result, ended_at: Date.now(), unread: !inner && (status === 'failed' || (status === 'done' && f.started_by === 'you')) })
+  update('flows', 'id', id, { status, error, result, ended_at: Date.now(), unread: !inner && !(status === 'failed' && isHeld(`flow:${id}`)) && (status === 'failed' || (status === 'done' && f.started_by === 'you')) })
   for (const s of current(id).values()) halt(s)
   emit(status === 'done' ? 'flow.finished' : status === 'failed' ? 'flow.failed' : 'flow.stopped', `${f.name} ${status === 'done' ? 'is done' : status === 'failed' ? 'failed' : 'was stopped'}`, { flow: id, workflow: f.workflow_id, status, error, summary: result.slice(0, 1500), project: f.project, depth: f.depth }, `flow:${id}`)
   changed('flows', 'workflows', 'attention'); if (inner) soon()
@@ -194,6 +208,7 @@ export function resumeFlow(id: number) {
   const f = flowById(id); if (!['failed', 'stopped'].includes(f.status)) throw new Problem('Only a run that failed or was stopped can go on.', 409)
   // Also a step that is done but led nowhere, because the limit of rounds was reached: it looks again, with new rounds to give.
   const g = read(f.graph), ways = JSON.parse(f.edges), redo = [...current(id).values()].filter(s => s.status !== 'skipped' && (s.status === 'stopped' || !g.edges.some(e => e.from === s.node && ways[e.id])) && (s.status !== 'done' || g.edges.some(e => e.from === s.node)))
+  closeLoops(`flow:${id}`)
   update('flows', 'id', id, { status: 'running', max_rounds: f.max_rounds + workflowRounds(f), error: '', unread: 0, ended_at: null })
   for (const s of redo) { update('steps', 'id', s.id, { stale: 1 }); enter(id, g.nodes.find(n => n.id === s.node)!, s.input) }
   changed('flows', 'workflows', 'attention'); go(id)
@@ -231,6 +246,6 @@ toolsForAll.push(t => [
   tool('run_workflow', 'Starts a workflow. It goes on by itself; you do not wait for it. Its steps are done by the agents it names.', { workflow: z.string().describe('Name or id'), text: z.string().describe('What it should work on, with all the context it needs'), answers: z.record(z.string(), z.string()).optional().describe('What it asks for, by name') }, guard(a => {
     const w = workflows(t.project).find(w => w.crew_may_start && (w.id === a.workflow || w.name.toLowerCase() === a.workflow.toLowerCase())); if (!w) throw new Problem('There is no workflow of that name that agents may start. Use list_workflows.')
     const me = callerOf(t); if (me.count() > 20) throw new Problem('Too much was already started here.')
-    return `Started “${w.name}” as run ${startFlow(w.id, { ...a.answers, text: a.text }, me.name, me.depth)}.`
+    return `Started “${w.name}” as run ${startFlow(w.id, { ...a.answers, text: a.text }, me.name, me.depth, { cause: me.task ? `task:${me.task}` : '' })}.`
   })),
 ])

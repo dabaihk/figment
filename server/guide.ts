@@ -51,7 +51,7 @@ const FLOWS = `## Workflows
 - Exactly one node has the type "start", and nothing leads back to it. Every other step needs a way that leads to it.
 - An edge starts at a port, a way out of its step. A step with choices has one port for each choice, named exactly like it. Choices are one text with a line for each.
 - A step starts when every way that leads to it is settled and at least one was taken. Two edges from one port start two steps side by side.
-- An edge back to an earlier step starts another round from there, max_rounds times at most.
+- An edge back to an earlier step starts another round from there, max_rounds times at most. Then the run stops and the person is asked whether it should go on.
 - What a step produced goes to the next one by itself. In texts, {{input}} puts it in a certain place, {{start}} is what the workflow was given, {{start.Name}} one of its questions, {{steps.Name}} the result of a step, {{date}} today.
 - In a workflow that checks its own work, give agent steps "review": "none".
 - crew_may_start lets agents start it by themselves. Leave it off unless that is wanted.
