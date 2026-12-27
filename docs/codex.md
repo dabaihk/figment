@@ -62,7 +62,7 @@ The captain chooses the program for each agent; Claude is the default. What is b
 - **Rules and skills.** An agent with rules for what may go without asking, or with skills given to it or to the whole crew, cannot be saved or started on Codex. `skills/extraRoots/set`, `skills/list` and the input item `skill` were not tried, so nothing shows yet that an agent would see only its own.
 - **Tools.** They are fixed when a session starts. The record keeps their names, and a session without `finish_task` and `review_task` is not taken up for a task.
 - **Change of program.** The next task starts a new session, with the brief, the comments, the earlier runs, and what was done in the old session.
-- **Reviewer.** `approvalsReviewer` stays `user` for `auto` as well. `auto_review` was not tried.
+- **Reviewer.** `approvalsReviewer` stays `user` for `auto` as well. [Automatic review](#automatic-review) let a patch bypass Figment's private folder check.
 - **Hooks.** Standing orders hear `Stop`, `PostToolUse` and `PostToolUseFailure` from Codex, with `Bash` and `Patch` as tools.
 
 ### Dollars
@@ -113,6 +113,16 @@ Tried through Figment as it runs, with its own data folder and Codex home, the r
 | e) Restart | `test/codex-restart.test.ts`: the service stopped, and killed, during a command and with a card open | No Codex process is left once the service is back. Both sessions go on; the card is gone |
 
 **Codex writes an allowed patch without its sandbox.** `deny` does not hold there. So the driver looks where each file would land, links included, and refuses what is private, for `deny` and `read` alike. What remains: a program already running in the sandbox could swap a folder for a link between the yes and the write. That needs the yes of a person at that very moment.
+
+### Automatic review
+
+In a scratch copy of `test/codex-limits.test.ts`, we ran Codex CLI 0.177.3 with `auto_review`, the usual workspace profile and a mock Responses API. We scripted the review decisions to check what happens even if a reviewer makes a mistake.
+
+An approved `apply_patch` created `deep/new.txt` inside a temporary folder marked `deny`. Codex never asked Figment for permission, so the driver could not check the target. Writes through the three test links failed, and an approved command could not read the private file through a directory link. The direct write alone rules out enabling this reviewer until private paths are protected independently of the review decision.
+
+Codex sent `item/autoApprovalReview/started` and `item/autoApprovalReview/completed` with the action and, on completion, the decision and rationale. Both an explicit refusal and an invalid JSON review stopped the command and returned a reason to the model. Neither produced a human approval request.
+
+The mock reported 1,050 tokens per response. The final thread total was 17,850 for 17 ordinary responses. The seven review responses added nothing to `thread/tokenUsage/updated`, so Figment's run budget missed their 7,350 tokens. This test measured usage reporting only.
 
 ### Private folders
 
