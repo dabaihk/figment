@@ -9,7 +9,7 @@ State: the person and the crew can use it, with a ChatGPT login or with an OpenA
 - One `codex app-server` per live session, started through `server/processes.ts`, about 49 MB when idle.
 - Figment has its own Codex home, `FIGMENT_CODEX_HOME`, by default `<data>-codex`, mode 0700. `~/.codex` is never read, copied or changed: Codex writes to its home, and two homes with one refresh token can sign each other out.
 - No key goes into the environment. Codex wrote one into a file in `shell_snapshots`.
-- Plugins and the apps of the ChatGPT account are switched off (`--disable plugins`, `remote_plugin`, `apps`). They would act outside of the sandbox, and Codex fetched a repository of plugins from GitHub at every start, with a `git` that outlived it.
+- Plugins and the apps of the ChatGPT account are switched off (`--disable plugins`, `remote_plugin`, `apps`). They would act outside of the sandbox, and Codex fetched a repository of plugins from GitHub at every start, with a `git` that outlived it. **Features are set on the command line only.** `features` in the `config` of a thread replaces the whole table and switched the apps on again; `test/codex-login.test.ts` watches for that.
 - Types: `codex app-server generate-ts --experimental --out <dir>`. `server/drivers/codex-types/index.ts` holds the fields the driver uses, cut down by hand.
 
 ## Protocol
@@ -62,7 +62,8 @@ The captain chooses the program for each agent; Claude is the default. What is b
 - **Rules and skills.** An agent with rules for what may go without asking, or with skills given to it or to the whole crew, cannot be saved or started on Codex. `skills/extraRoots/set`, `skills/list` and the input item `skill` were not tried, so nothing shows yet that an agent would see only its own.
 - **Tools.** They are fixed when a session starts. The record keeps their names, and a session without `finish_task` and `review_task` is not taken up for a task.
 - **Change of program.** The next task starts a new session, with the brief, the comments, the earlier runs, and what was done in the old session.
-- **Reviewer.** `approvalsReviewer` stays `user` for `auto` as well. [Automatic review](#automatic-review) let a patch bypass Figment's private folder check.
+- **Reviewer.** In `auto` Codex decides itself, see [Automatic review](#automatic-review).
+- **Rank.** `auto` and `dontAsk` count as much as Claude's `auto`, because their commands reach the services of the server. An agent with fewer rights cannot hand work to one in these modes without the captain.
 - **Hooks.** Standing orders hear `Stop`, `PostToolUse` and `PostToolUseFailure` from Codex, with `Bash` and `Patch` as tools.
 
 ### Dollars
@@ -83,22 +84,47 @@ Codex shows a thread only while it runs, so the driver keeps a record: `<data>/c
 
 ## Limits of a session
 
-| Mode | approvalPolicy | Profile |
-|---|---|---|
-| default | untrusted | `figment` (workspace) |
-| acceptEdits | on-request | `figment` |
-| plan | never | `figment-look` (read-only) |
-| auto | on-request | `figment` |
-| dontAsk | never | `figment` |
+Figment maps a mode to settings of Codex and passes on what Codex asks. It adds one thing of its own: where a person is asked, a patch into a private folder is refused without a card.
 
-`approvalsReviewer` is always `user`. The answer to start, resume and fork, and every change of settings, is compared with what was asked for: policy, reviewer, profile, kind of sandbox, network. If anything differs, the session ends. The settings in the Codex home do not matter then.
+| Mode | approvalPolicy | approvalsReviewer | Profile | Network |
+|---|---|---|---|---|
+| default | untrusted | user | `figment-open` (workspace) | open; most commands ask first |
+| acceptEdits | on-request | user | `figment` (workspace) | closed; opened for one command with a yes |
+| plan | never | user | `figment-look` (read-only) | closed |
+| auto | on-request | auto_review | `figment-open` | open |
+| dontAsk | never | user | `figment-open` | open |
+
+The answer to start, resume and fork, and every change of settings, is compared with what was asked for: policy, reviewer, profile, kind of sandbox, network. If anything differs, the session ends. The settings in the Codex home do not matter then.
 
 - `default` is `untrusted` with the workspace profile, not read-only: an approved command would still run read-only and fail.
 - "Always" is `acceptForSession`. It works although `availableDecisions` does not list it, and nothing is written to disk. The lasting amendments are never sent.
 - A command that was let out of the sandbox can write anywhere except in `deny` paths. `read` does not hold there. The card says so.
+- **A yes does not open the network.** With `deny` rules in the profile, Codex 0.177.3 does not drop the sandbox for an approved `require_escalated`. It starts another one that may write everywhere (`EscalatedSandboxWithRestrictions`) and takes the network over from the profile. With a closed profile an allowed `curl`, `ssh`, server or `systemctl` failed all the same, with `Operation not permitted`. So the profile itself has to be open.
+- `acceptEdits` runs commands unasked, so its profile stays closed. The feature `exec_permission_approvals` lets the model ask for the network for one command (`with_additional_permissions`). That does open it, and "for this session" holds for the same command. A line in `developerInstructions` tells the model to ask this way. If it asks with `require_escalated` instead, the card says beforehand that the network stays closed. `deny` also holds against folders asked for this way.
+- `item/permissions/requestApproval` becomes a card. Codex sends it only with its feature `request_permissions_tool`, which is off.
+- `dontAsk` and `plan` never ask. Codex refuses by itself and tells the model why. The tool `ask_question` and the crew's `ask_for_help` still open cards, because the agent asks there and not Codex.
+- **A turn under way keeps the policy it began with.** After a change to `dontAsk` or `plan`, Figment refuses what the old turn still asks, and says so in the session. After a change to `auto`, cards may still come until that turn ends.
 - **Under `untrusted` the request does not say whether a command leaves the sandbox.** `reason` is only what the model wrote and may be missing; nothing else differs. The card then says that it may.
 - Rules for what may go without asking (`allow`) are refused.
-- The network is off, also to 127.0.0.1.
+
+### An open network opens the services of the server
+
+Codex has one switch for the network and for local sockets. **With it on, a command in the sandbox can talk as root to every service on the server, without a card in `auto` and `dontAsk`.** In a test, a command got the contents of a private file from a stand-in service that runs as root. The system bus answered it as well, and systemd can start programs outside of the sandbox. So in these modes the sandbox and the private folders guard against mistakes. They do not hold back a command that goes round them on purpose. This was a deliberate choice, over these two:
+
+- Open, with the known sockets named as `deny`: `systemctl` then fails even after a yes, and a service nobody named stays open.
+- Codex's own proxy (`features.network_proxy`): it blocks all local sockets, but `ssh`, `dig` and ports of other programs on the server fail, also after a yes.
+
+`systemctl` as root uses a private socket that does not work from inside the sandbox (`No data available`). `SYSTEMCTL_FORCE_BUS=1`, which every session gets, sends it over the bus.
+
+Measured with the real Codex: `curl` to the internet, `dig`, a connection to port 22 of another machine, a port of its own and `systemctl is-active`.
+
+| | Before | After |
+|---|---|---|
+| default, allowed | all fail | all work |
+| acceptEdits, allowed with `require_escalated` | all fail | all fail, the card says so |
+| acceptEdits, allowed with the network asked for | could not be asked | all work |
+| auto, without a card | all fail | all work |
+| dontAsk, without a card | all fail | all work |
 
 ### Proof
 
@@ -112,23 +138,20 @@ Tried through Figment as it runs, with its own data folder and Codex home, the r
 | d) Commits | `test/codex.test.ts`: from a worktree and from a normal checkout, then writing to `hooks`, `config`, `.git`, `gitdir` and `commondir` | Commits work, the rest stays closed |
 | e) Restart | `test/codex-restart.test.ts`: the service stopped, and killed, during a command and with a card open | No Codex process is left once the service is back. Both sessions go on; the card is gone |
 
-**Codex writes an allowed patch without its sandbox.** `deny` does not hold there. So the driver looks where each file would land, links included, and refuses what is private, for `deny` and `read` alike. What remains: a program already running in the sandbox could swap a folder for a link between the yes and the write. That needs the yes of a person at that very moment.
+**Codex writes an allowed patch without its sandbox.** `deny` does not hold there. So where a person is asked, the driver looks where each file would land, links included, and refuses what is private, for `deny` and `read` alike. What remains: a program already running in the sandbox could swap a folder for a link between the yes and the write. That needs the yes of a person at that very moment.
 
 ### Automatic review
 
-In a scratch copy of `test/codex-limits.test.ts`, we ran Codex CLI 0.177.3 with `auto_review`, the usual workspace profile and a mock Responses API. We scripted the review decisions to check what happens even if a reviewer makes a mistake.
+In `auto` Codex sends what it would ask to a reviewer of its own, a second request to the same model. Nobody is asked. `item/autoApprovalReview/completed` brings the decision and its reason; Figment shows a refusal in the session, and Codex tells the model. A review that fails counts as a refusal.
 
-An approved `apply_patch` created `deep/new.txt` inside a temporary folder marked `deny`. Codex never asked Figment for permission, so the driver could not check the target. Writes through the three test links failed, and an approved command could not read the private file through a directory link. The direct write alone rules out enabling this reviewer until private paths are protected independently of the review decision.
-
-Codex sent `item/autoApprovalReview/started` and `item/autoApprovalReview/completed` with the action and, on completion, the decision and rationale. Both an explicit refusal and an invalid JSON review stopped the command and returned a reason to the model. Neither produced a human approval request.
-
-The mock reported 1,050 tokens per response. The final thread total was 17,850 for 17 ordinary responses. The seven review responses added nothing to `thread/tokenUsage/updated`, so Figment's run budget missed their 7,350 tokens. This test measured usage reporting only.
+- **A patch the reviewer lets through can put a new file into a folder below a private one.** Codex writes it without its sandbox and does not ask Figment. Tried in `deep/` inside a closed folder. In the same test, files that were already there could be neither changed nor removed by a patch, and nothing could be read.
+- **The tokens of the reviewer are missing from the figures.** `thread/tokenUsage/updated` does not count them. In an earlier test with a stand-in, seven reviews took 7,350 tokens beside 17,850 that were counted. So the budget of a run, the dollars shown and the month cap of a key are too low by what the reviews take.
 
 ### Private folders
 
 The list is `server/private.ts`, for both programs. For Codex:
 
-- `deny` holds as root, and after an approved command outside the sandbox.
+- `deny` holds as root, and after an approved command outside the sandbox, against reading and writing the files directly. It does not hold against a service that does it for the command, see [above](#an-open-network-opens-the-services-of-the-server), nor against a patch in `auto`.
 - **A pattern that matches a folder does not close what is in it.** The driver names each folder that is there. Naming a folder and `<folder>/**` together can stop the sandbox from starting.
 - **A path that does not exist must not be named.** Codex puts an empty file in its place, on the disk itself where it can, and sessions that run side by side fail over it (`bwrap: Can't create file`, `Can't find source path`). A pattern such as `auth.jso?` stands in and works once the file appears.
 - Such patterns reach six folders deep (`glob_scan_max_depth`). A new folder that matches `/etc/figment*` is closed for sessions that start after it.

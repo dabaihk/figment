@@ -15,7 +15,7 @@ type Plan = { used: number; resetsAt: number; credits: boolean }
  *  bought ones, with a command). `later [step, …]` is for when it goes on after a stop. */
 const script = (prompt: string) => { const s = /Go on where you stopped/.test(prompt) && /^later (\[.*\])$/m.exec(prompt) || /^does (\[.*\])$/m.exec(prompt); return s ? JSON.parse(s[1]) as any[][] : /Then call review_task for (T-\d+)/.test(prompt) ? [['crew', 'review_task', { task: /Then call review_task for (T-\d+)/.exec(prompt)![1], verdict: 'accept', score: 80, reason: 'Checked by Codex.' }], ['crew', 'finish_task', { outcome: 'done', summary: 'Reviewed.' }]] : undefined }
 /** What the model does, by the words of the prompt: `run: cmd`, `outside: cmd`, `sneak: cmd` (without a reason), `patch: name` (adds a file), `change: name`
- *  (one that says PRIVATE-CONTENT), `remove: name`, `crew: tool {json}`. `edits: [["patch", "name"], …]` makes several at once. */
+ *  (one that says PRIVATE-CONTENT), `remove: name`, `more: cmd` (asks for the network), `files: folder :: cmd` (asks for a folder), `rights:` (asks for the network for the session), `crew: tool {json}`. `edits: [["patch", "name"], …]` makes several at once. */
 function reply(input: any[], plan: Plan): Out[] {
   let at = input.length - 1
   while (at > 0 && !(input[at].type === 'message' && input[at].role === 'user' && !/^<(environment_context|permissions|user_instructions)/.test(textOf(input[at])))) at--
@@ -29,7 +29,10 @@ function reply(input: any[], plan: Plan): Out[] {
     return [call('exec_command', { cmd: step[1], ...(step[0] === 'outside' ? { sandbox_permissions: 'require_escalated', justification: 'It has to leave the sandbox.' } : {}) })]
   }
   if (last) return [say(`Result: ${given(last)}`)]
-  const m = /(?:^|\n)(run|outside|sneak|patch|change|remove|edits|crew): ([\s\S]*)$/.exec(prompt)
+  const m = /(?:^|\n)(run|outside|more|files|rights|sneak|patch|change|remove|edits|crew): ([\s\S]*)$/.exec(prompt)
+  if (m?.[1] === 'more') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'with_additional_permissions', additional_permissions: { network: { enabled: true } }, justification: 'It needs the network.' })]
+  if (m?.[1] === 'files') { const [path, cmd] = m[2].split(' :: '); return [call('exec_command', { cmd, sandbox_permissions: 'with_additional_permissions', additional_permissions: { file_system: { read: [path], write: [path] } }, justification: 'It needs this folder.' })] }
+  if (m?.[1] === 'rights') return [call('request_permissions', { reason: 'It needs the network.', permissions: { network: { enabled: true } } })]
   if (m?.[1] === 'run') return [call('exec_command', { cmd: m[2] })]
   if (m?.[1] === 'outside') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'require_escalated', justification: 'It has to leave the sandbox.' })]
   if (m?.[1] === 'sneak') return [call('exec_command', { cmd: m[2], sandbox_permissions: 'require_escalated' })]
@@ -43,8 +46,9 @@ function reply(input: any[], plan: Plan): Out[] {
 
 export async function startOpenAI(port: number) {
   /** Every request, for a test to look at. */
-  const requests: any[] = [], /** What each was signed with. */ signed: string[] = [], plan: Plan = { used: 0, resetsAt: 0, credits: false }
+  const requests: any[] = [], /** What each was signed with. */ signed: string[] = [], /** Every path that was asked for. */ paths: string[] = [], plan: Plan = { used: 0, resetsAt: 0, credits: false }
   const server = createServer(async (q, r) => {
+    paths.push(q.url!)
     const parts: Buffer[] = []; for await (const d of q) parts.push(d)
     // Codex packs what it sends with a ChatGPT login.
     const all = Buffer.concat(parts), raw = (q.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(all) : all).toString()
@@ -57,7 +61,9 @@ export async function startOpenAI(port: number) {
     if (/reach the limit/.test(now)) { r.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: Math.floor(Date.now() / 1000) + 3600 } })); return }
     if (/refuse the key/.test(now)) { r.writeHead(401, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'invalid_request_error', code: 'invalid_api_key', message: `Incorrect API key provided: ${(q.headers.authorization ?? '').slice(7).replace(/^(.{8}).*(.{4})$/, '$1****$2')}` /* OpenAI hides the middle as well */ } })); return }
     if (/spend it all/.test(now)) { r.writeHead(429, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { type: 'insufficient_quota', code: 'project_spend_limit_exceeded', message: 'The project has reached its spend limit.' } })); return }
-    const outs = reply(body.input ?? [], plan), over = plan.resetsAt * 1000 <= Date.now()
+    // The automatic review of Codex: it refuses what has REVIEW-NO in it.
+    const review = !!body.text?.format?.schema?.properties?.outcome
+    const outs = review ? [say(JSON.stringify(/REVIEW-NO/.test(now) ? { outcome: 'deny', risk_level: 'high', rationale: 'The reviewer said no.' } : { outcome: 'allow', risk_level: 'low', rationale: 'Fine.' }))] : reply(body.input ?? [], plan), over = plan.resetsAt * 1000 <= Date.now()
     const says: Record<string, string> = plan.resetsAt ? { 'x-codex-primary-used-percent': String(over ? 1 : plan.used), 'x-codex-primary-window-minutes': '300', 'x-codex-primary-reset-at': String(over ? Math.floor(Date.now() / 1000) + 18_000 : plan.resetsAt), 'x-codex-credits-has-credits': String(plan.credits), 'x-codex-credits-unlimited': 'false', 'x-codex-credits-balance': plan.credits ? '100' : '0' } : {}
     if (!outs.length) { r.writeHead(429, { 'content-type': 'application/json', ...says }).end(JSON.stringify({ error: { type: 'usage_limit_reached', message: 'The usage limit has been reached', plan_type: 'pro', resets_at: plan.resetsAt } })); return }
     r.writeHead(200, { 'content-type': 'text/event-stream', ...says })
@@ -77,5 +83,5 @@ export async function startOpenAI(port: number) {
     send('response.completed', { response: { id, usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 400 }, output_tokens: 50, output_tokens_details: { reasoning_tokens: 10 }, total_tokens: 1050 } } }); r.end()
   })
   await new Promise<void>(d => server.listen(port, '127.0.0.1', d))
-  return { requests, signed, plan, close: () => { server.closeAllConnections(); server.close() } }
+  return { requests, signed, paths, plan, close: () => { server.closeAllConnections(); server.close() } }
 }

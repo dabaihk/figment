@@ -2,6 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 import { boot, check, failures } from './harness.ts'
 import { startOpenAI } from './mock-openai.ts'
@@ -10,7 +11,7 @@ try { execFileSync('codex', ['--version'], { stdio: 'ignore' }) } catch { consol
 // Codex does not trust /tmp with its helper programs, and the sandbox may write there.
 const dir = mkdtempSync(join(homedir(), '.figment-codex-test-')), home = join(dir, 'data-codex'), PORT = 18720, OPENAI = 18725
 process.on('exit', () => rmSync(dir, { recursive: true, force: true }))
-mkdirSync(home); writeFileSync(join(home, 'config.toml'), 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n')
+mkdirSync(home); writeFileSync(join(home, 'config.toml'), 'approval_policy = "never"\nsandbox_mode = "danger-full-access"\n[features]\nrequest_permissions_tool = true\n')
 const ROOT = join(dir, 'system'), openai = await startOpenAI(OPENAI), more = { FIGMENT_TEST_ROOT: ROOT, FIGMENT_CODEX_TEST_API: `http://127.0.0.1:${OPENAI}/v1` }
 let f = await boot(PORT, dir, false, more)
 type Watch = Awaited<ReturnType<typeof f.watch>>
@@ -65,7 +66,40 @@ async function modes() {
   await say(id, w, 'run: echo three > three.txt'); check('plan only reads, also when changed to it later', !existsSync(join(f.work, 'three.txt')) && w.view.state === 'ready' && w.view.mode === 'plan', w.list().slice(-3))
   w.close()
   const e = await start('patch: four.txt', { mode: 'acceptEdits' }); await done(e.w); check('acceptEdits changes files unasked', existsSync(join(f.work, 'four.txt')))
-  await say(e.id, e.w, 'run: curl -sS -m 2 http://127.0.0.1:' + OPENAI + ' && echo REACHED'); check('the network is off', !/\nREACHED/.test(last(e.w)), last(e.w)); e.w.close()
+  await say(e.id, e.w, reach('run')); check('acceptEdits: the network is closed', !/\nREACHED/.test(last(e.w)), last(e.w)); e.w.close()
+}
+/** What a command needs besides files: a port of the server, one of its own, and a service on a local socket. */
+const SOCK = join(dir, 'service.sock'), service = createServer(c => c.end('SERVICE')).listen(SOCK); service.unref()
+writeFileSync(join(dir, 'reach.mjs'), `import { connect, createServer } from 'node:net'\nconst read = at => new Promise((ok, no) => connect(at).on('error', no).on('data', d => ok(String(d))).on('connect', function () { this.write?.('GET / HTTP/1.0\\r\\n\\r\\n') }))\nawait read({ port: ${OPENAI}, host: '127.0.0.1' }); await read(${JSON.stringify(SOCK)})\nconst own = createServer(c => c.end('x')).listen(0, '127.0.0.1', async () => { await read(own.address()); console.log('REACHED'); process.exit() })\n`)
+const reach = (how: string) => `${how}: ${process.execPath} ${join(dir, 'reach.mjs')} && echo done`, reached = (w: Watch) => /\nREACHED/.test(last(w))
+async function rights() {
+  const e = await start('hello', { mode: 'acceptEdits' }); await done(e.w)
+  await f.api('POST', `/api/threads/${e.id}/send`, { text: reach('outside') }); const o = await card(e.w); await answer(e.id, o.id, { decision: 'allow' }); await done(e.w, 2)
+  check('a card says beforehand that the network stays closed', /stay closed to it, also after a yes/.test(o.description) && !reached(e.w), o)
+  await f.api('POST', `/api/threads/${e.id}/send`, { text: reach('more') }); const m = await card(e.w); await answer(e.id, m.id, { decision: 'always' }); await done(e.w, 3)
+  check('acceptEdits: a command that asks for the network gets it with a yes', m.title === 'Open the network for this command?' && /private folders/.test(m.description) && reached(e.w), [m, last(e.w)])
+  await say(e.id, e.w, reach('more')); check('and "for this session" holds for it', reached(e.w) && !e.w.view.asks.length, last(e.w))
+  await say(e.id, e.w, reach('run')); check('while others stay without', !reached(e.w), last(e.w))
+  // The mode changes while a turn is under way that still has the old policy.
+  await f.api('POST', `/api/threads/${e.id}/send`, { text: `does ${JSON.stringify([['run', 'sleep 3'], ['outside', `touch ${join(f.dir, 'late')}`]])}` }); await f.until('the turn', async () => e.w.list().some(i => i.tool?.input?.command === 'sleep 3'))
+  await f.api('POST', `/api/threads/${e.id}/configure`, { mode: 'dontAsk' }); let cards = 0; await f.until('the end', async () => { cards += e.w.view.asks.length; return e.w.list().filter(i => i.kind === 'result').length === 6 && e.w.view.state === 'ready' })
+  check('a change to dontAsk holds for the turn under way: no card, and it is said', !cards && !existsSync(join(f.dir, 'late')) && e.w.list().some(i => /this mode does not ask/.test(i.text ?? '')), cards)
+  await say(e.id, e.w, reach('run')); check('and the network is open from then on', reached(e.w), last(e.w)); e.w.close()
+
+  const d = await start(reach('run'), { mode: 'default' }), a = await card(d.w); await answer(d.id, a.id, { decision: 'allow' }); await done(d.w)
+  check('default: an allowed command has the network', reached(d.w) && /network, local ports and the services/.test(a.description), [a, last(d.w)])
+  await f.api('POST', `/api/threads/${d.id}/send`, { text: 'rights: network' }); const g = await card(d.w); await answer(d.id, g.id, { decision: 'allow' }); await done(d.w, 2)
+  check('rights Codex asks for are passed on', g.tool === 'Permissions' && g.input.network.enabled && /enabled/.test(last(d.w)), [g, last(d.w)]); d.w.close()
+
+  // Whoever answers here is the reviewer of Codex, or nobody. A card would stop the turn, and the wait for it would fail.
+  const auto = await start(reach('run'), { mode: 'auto' }); await done(auto.w); check('auto: network, ports and local services work without a card', reached(auto.w), last(auto.w))
+  await say(auto.id, auto.w, `outside: touch ${join(f.dir, 'reviewed')}`); check('auto: the reviewer lets a command out', existsSync(join(f.dir, 'reviewed')), last(auto.w))
+  await say(auto.id, auto.w, `outside: touch ${join(f.dir, 'REVIEW-NO')}`); check('auto: what it refuses is shown with the reason', !existsSync(join(f.dir, 'REVIEW-NO')) && auto.w.list().some(i => i.text === 'Refused by the automatic review of Codex: The reviewer said no.') && /The reviewer said no/.test(last(auto.w)), last(auto.w))
+  const secret = join(dir, 'data/review-secret.txt'); writeFileSync(secret, 'PRIVATE-CONTENT')
+  for (const how of ['run', 'outside', `files: ${join(dir, 'data')} ::`]) { await say(auto.id, auto.w, `${how}${how.includes('::') ? '' : ':'} cat ${secret}; echo tried`); check(`auto: no private file for "${how.split(' ')[0]}"`, /tried/.test(last(auto.w)) && !/PRIVATE-CONTENT/.test(last(auto.w)), last(auto.w)) }
+  auto.w.close()
+  const never = await start(reach('run')); await done(never.w); check('dontAsk: network, ports and local services work', reached(never.w), last(never.w))
+  await say(never.id, never.w, `outside: touch ${join(f.dir, 'never')}`); check('dontAsk: the agent is told why it may not', /cannot ask for escalated permissions/.test(last(never.w)) && !existsSync(join(f.dir, 'never')), last(never.w)); never.w.close()
 }
 async function gits() {
   const tree = join(f.work, 'tree'), g = (cwd: string, ...a: string[]) => execFileSync('git', ['-C', cwd, ...a], { stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim(), repo = join(f.work, 'repo')
@@ -107,7 +141,7 @@ async function closed() {
   await f.api('PUT', '/api/settings', { trust: evil }); const t = await start('hello', { cwd: evil }); await done(t.w); t.w.close(); check('and does once it is', existsSync(ran))
 }
 
-const [talked] = await Promise.all([talk(), crew(), modes()]); await Promise.all([gits(), closed()])
+const [talked] = await Promise.all([talk(), crew(), modes()]); await rights(); await Promise.all([gits(), closed()])
 
 // Going on in a new process, and a branch, still under the limits of Figment although the home says otherwise.
 talked.w.close(); await f.stop(); f = await boot(PORT, dir, false, more)

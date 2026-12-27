@@ -30,8 +30,9 @@ export const toolsFor: ((t: Thread) => any[])[] = []
 export const toolsForAll: ((t: Thread) => any[])[] = []
 /** What other modules add to the assignment of a task when it starts. */
 export const briefings: ((t: any, a: any) => string)[] = []
-/** In its sandbox Codex runs commands unasked where Claude asks for them or, with dontAsk, refuses them. */
-const RANK: Record<Program, Record<string, number>> = { claude: { plan: 0, dontAsk: 0, default: 1, acceptEdits: 2, auto: 3 }, codex: { plan: 0, default: 1, dontAsk: 2.5, acceptEdits: 2.5, auto: 2.5 } }
+/** In its sandbox Codex runs commands unasked where Claude asks for them or, with dontAsk, refuses them. In dontAsk and auto they reach
+ *  the services of the server as well, so they can do whatever Claude can in auto. */
+const RANK: Record<Program, Record<string, number>> = { claude: { plan: 0, dontAsk: 0, default: 1, acceptEdits: 2, auto: 3 }, codex: { plan: 0, default: 1, acceptEdits: 2.5, dontAsk: 3, auto: 3 } }
 export type Rights = { mode: string; allow: string[]; /** The program the mode is meant for. Empty is Claude. */ backend?: string }
 export const programOf = (a: { backend?: string }): Program => program(a.backend)
 export const PROGRAM: Record<Program, string> = { claude: 'Claude', codex: 'Codex' }
@@ -223,7 +224,7 @@ function standing(a: any) {
 - If only the person can do something, such as run a command you were refused, sign in or grant access, call ask_for_help and go on when it is done. Do not give up on the task for it, and do not look for a way round the refusal.
 - Other sessions may work in the same folder at the same time, also some that started after you. Change only what your task needs. Never stash, reset, switch branches or discard changes that are not yours, and when you commit, name your own files.
 - Finish every task with exactly one finish_task call. Say what you did, what you verified and what is left. Report failures as failures.`,
-    programOf(a) === 'codex' && `## Your sandbox\nYou work in a sandbox. ${a.mode === 'plan' ? 'You can read, but not change anything.' : 'You can write in the folder of your task and in temporary folders.'} There is no network, not even to 127.0.0.1. So npm install, or a test that opens a port, fails in it.${['plan', 'dontAsk'].includes(a.mode) ? ' You cannot ask to leave the sandbox: hand in what needs it as blocked, and say what is missing.' : ' For such a command ask to leave the sandbox and say why. The person answers, which may take a while, so put into one command what belongs together.'}`,
+    programOf(a) === 'codex' && `## Your sandbox\nYou work in a sandbox. ${a.mode === 'plan' ? 'You can read, but not change anything.' : 'You can write in the folder of your task and in temporary folders.'} ${['plan', 'acceptEdits'].includes(a.mode) ? 'There is no network, not even to 127.0.0.1. So npm install, a test that opens a port, or systemctl fails in it.' : 'The network, local ports and systemctl work in it.'}${['plan', 'dontAsk'].includes(a.mode) ? ' You cannot ask to leave the sandbox: hand in what needs it as blocked, and say what is missing.' : a.mode === 'auto' ? ' To write elsewhere ask to leave the sandbox and say why. A reviewer of Codex decides. What it refuses, do not try again in another way.' : ` To write elsewhere ask to leave the sandbox and say why${a.mode === 'acceptEdits' ? '; for the network ask for additional permissions instead' : ''}. The person answers, which may take a while, so put into one command what belongs together.`}`,
   ].filter(Boolean).join('\n\n').replaceAll('AskUserQuestion', programOf(a) === 'codex' ? 'ask_question' : 'AskUserQuestion')
 }
 /** `left`: the session it would have gone on in, if that did not belong to another program. */
