@@ -35,6 +35,7 @@ One JSON object per line. Requests `{id,method,params}`, answers `{id,result}` o
 - Each session asks `account/read` before its first turn: anything but what it should use (`chatgpt`, or `apiKey` with a key) ends it with a plain message.
 - `account/login/start` with `chatgptDeviceCode` gives an address and a code, `account/login/completed` the end, `account/login/cancel` stops it. The process for it belongs to no session and ends with the sign-in, or after 20 minutes. A restart of Figment ends it as well.
 - The code is in memory only. It goes to the page through `/api/codex`, as does the address of the account; `/api/state` has neither.
+- With a ChatGPT login and its own provider, Codex reads the settings of the thread anew before a request, from `config` alone. The profile given as `permissions` is not in there, so `config` names it as `default_permissions` too. Without that every turn failed with `failed to load workspace requirements: invalid input parameter` (openai/codex issue 70892). A provider of one's own, as `FIGMENT_CODEX_TEST_API` sets it, does not get there; `test/codex-login.test.ts` does.
 - Without `auth.json` in the Codex home nobody is signed in, so no process is started to ask.
 - Tested with made-up answers (`test/mock-login.ts`), not yet with a real login.
 
@@ -138,4 +139,4 @@ The list is `server/private.ts`, for both programs. For Codex:
 
 ## Tests
 
-`test/codex.test.ts`, `codex-limits`, `codex-restart`, `codexcrew`, `backends` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.
+`test/codex.test.ts`, `codex-login`, `codex-limits`, `codex-restart`, `codexcrew`, `backends` and `codexpages` run the real Codex against `test/mock-openai.ts`. They are skipped with a visible line where Codex is not installed. Settings for tests only: `FIGMENT_CODEX_TEST_API` (where the stand-in listens) and `FIGMENT_TEST_ROOT` (put before the private folders of the system, so the real ones are not touched). Keep the test's folders out of `/tmp`: the sandbox may write there, and Codex does not put its helper programs there.

@@ -1,6 +1,7 @@
 // A stand-in for the Responses API of OpenAI, so that the real codex can be driven without an account. It answers from the
 // words of the last message. Nothing here is part of the service.
 import { createServer } from 'node:http'
+import { zstdDecompressSync } from 'node:zlib'
 
 type Out = Record<string, any>
 let n = 0
@@ -44,7 +45,11 @@ export async function startOpenAI(port: number) {
   /** Every request, for a test to look at. */
   const requests: any[] = [], /** What each was signed with. */ signed: string[] = [], plan: Plan = { used: 0, resetsAt: 0, credits: false }
   const server = createServer(async (q, r) => {
-    let raw = ''; for await (const d of q) raw += d
+    const parts: Buffer[] = []; for await (const d of q) parts.push(d)
+    // Codex packs what it sends with a ChatGPT login.
+    const all = Buffer.concat(parts), raw = (q.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(all) : all).toString()
+    // With a ChatGPT login Codex asks where the workspace of the account is, before it asks the model.
+    if (q.method === 'GET' && q.url!.endsWith('/wham/accounts/check')) { r.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ accounts: [{ id: q.headers['chatgpt-account-id'], workspace_backend_origin: 'https://workspace.example.test', account_routing_override: 'NO_CONSTRAINT' }] })); return }
     if (q.method !== 'POST' || !q.url!.endsWith('/responses')) { r.writeHead(404).end('{}'); return }
     const body = JSON.parse(raw)
     requests.push(body); signed.push(q.headers.authorization ?? '')

@@ -76,9 +76,12 @@ export function gitRules(cwd: string): Record<string, 'read' | 'write'> {
   return { ...Object.fromEntries(['objects', 'refs', 'logs'].map(n => [join(common, n), 'write' as const])), [own]: 'write', ...fixed(own, ['commondir', 'gitdir', 'config.worktree']) }
 }
 /** The settings of one thread. They are given anew each time it is opened: Codex does not keep the profiles. */
-function overrides(cwd: string, trusted: boolean, paid = false) {
+function overrides(cwd: string, trusted: boolean, profile: Limits['permissions'], paid = false) {
   const closed = rules(), level = trusted ? 'trusted' : 'untrusted', tops = [resolve(cwd), real(cwd), git(cwd, '--show-toplevel'), dirname(git(cwd, '--git-common-dir') || join(cwd, 'x'))]
   return {
+    // Also named here: with a ChatGPT login Codex reads these settings anew before a request, without what else the thread was opened with,
+    // and refuses profiles of which none is chosen (openai/codex issue 70892). What a turn may do still comes from the thread.
+    default_permissions: profile,
     permissions: { [WORK]: { extends: ':workspace', filesystem: { glob_scan_max_depth: 6, ...gitRules(cwd), ...closed } }, [LOOK]: { extends: ':read-only', filesystem: { glob_scan_max_depth: 6, ...closed } } },
     // Without a word on it Codex runs what a repository brings, and writes down that it is trusted.
     projects: Object.fromEntries(tops.filter(Boolean).map(p => [p, { trust_level: level }])),
@@ -86,7 +89,7 @@ function overrides(cwd: string, trusted: boolean, paid = false) {
   }
 }
 const terms = (o: { cwd: string; trusted: boolean; mode: Mode; model?: string; access?: Setup['access'] }) => ({
-  cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted, o.access?.billed), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
+  cwd: o.cwd, ...LIMITS[o.mode], approvalsReviewer: 'user', config: overrides(o.cwd, o.trusted, LIMITS[o.mode].permissions, o.access?.billed), ...(o.model ? { model: o.model } : {}), ...(config.codexTestApi ? { modelProvider: 'fake' } : {}),
 })
 const privateAt = (at: string) => PRIVATE.find(p => pattern(p.path).test(at) || pattern(real(p.path)).test(at))
 /** Where a file would really be written, also one that is not there yet, behind any links on the way. */
@@ -261,9 +264,11 @@ class CodexSession implements Session {
     const paid = s.access.billed
     // Through its input only: from the environment Codex writes a key into a file, and the command line is open to everybody.
     if (paid) await this.server.ask('account/login/start', { type: 'apiKey', apiKey: s.access.key })
-    const { account } = await this.server.ask<{ account: { type: string } | null }>('account/read', { refreshToken: false }).catch(() => ({ account: null }))
+    let unread = ''
+    const { account } = await this.server.ask<{ account: { type: string } | null }>('account/read', { refreshToken: false }).catch(e => { unread = e.message; return { account: null } })
     if (paid && account?.type !== 'apiKey') throw new Error(`Stopped: this session was to use the OpenAI key, but Codex signed in another way (${account?.type ?? 'none'}).`)
     if (!paid && account && account.type !== 'chatgpt') throw new Error('Stopped: Codex would use an API key here, billed per token, although this session is for the ChatGPT login. Sign in with ChatGPT under Settings.')
+    if (!paid && unread && !config.codexTestApi) throw new Error(`Codex could not check its ChatGPT login: ${unread}`)
     if (!paid && !account && !config.codexTestApi) throw new Error('Codex is not signed in. Sign in with ChatGPT under Settings.')
     const common = { ...terms(s), developerInstructions: s.append || undefined }, resume = s.resume && !!s.native
     const o = resume
