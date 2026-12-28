@@ -18,7 +18,7 @@ import { outUntil, ranOut, usesCredits } from './plans.ts'
 import { fullAccess } from './drivers/codex.ts'
 import { circleOf, circling, closeLoops, decided, hold, leadHadIt, loopById, route as wayOf, type Loop } from './loops.ts'
 import { BACKENDS, isBackend, programOf as program, type Backend, type Program } from './drivers/index.ts'
-import { capacity, checkChoice, extensions, knows, models, externalOf, hasRoom, Problem, startThread, thread, MODES, type Thread, type TurnResult } from './threads.ts'
+import { capacity, checkChoice, extensions, knows, models, externalOf, hasRoom, lowMemory, Problem, startThread, thread, MODES, type Thread, type TurnResult } from './threads.ts'
 
 export const STATUSES = ['inbox', 'ready', 'running', 'blocked', 'review', 'done', 'canceled'] as const
 type Status = (typeof STATUSES)[number]
@@ -127,7 +127,7 @@ const sessionsOf = (id: number) => all(`select h.id, h.title, h.branch, h.parent
   (select group_concat(distinct r.task_id) from runs r where r.thread_id=h.id and r.task_id<>?) others from threads h where h.id in (select thread_id from runs where task_id=?) or (h.task_id=? and h.branch<>'') order by h.created_at`, id, id, id, id).map(h => ({ ...h, others: h.others ? String(h.others).split(',').map(Number).sort((a, b) => a - b) : [] }))
 type ReportSummary = { id: number; title: string; kind: string; created_at: number; run_id: number | null; read_at: number | null }
 export function taskPage(id: number) {
-  const t = taskById(id)
+  const t = withHeld(taskById(id)) as any
   return { ...t, sessionList: sessionsOf(id), runList: all(`select *, exists(select 1 from usage u where u.run_id=runs.id and u.kind='estimate') estimate, exists(select 1 from usage u where u.run_id=runs.id and u.guessed=1) guessed, (select coalesce(sum(u.cost),0) from usage u where u.run_id=runs.id and u.kind='billed') billed from runs where task_id=? order by id desc`, id), commentList: all('select * from comments where task_id=? order by id', id), reportList: all<ReportSummary>('select id,title,kind,created_at,run_id,read_at from reports where task_id=? order by id desc', id), children: tasks('t.parent_id=?', id) }
 }
 const ours = (a: any, project: string) => { if (a.project !== project) throw new Problem(`${a.name} belongs to another project.`) }
@@ -289,8 +289,10 @@ export const overLimit = (held = 0) => dayLimit() > 0 && automaticToday() + held
 type Live = { since: number; runId: number; taskId: number; agent: any; thread: Thread; /** Stopped because the plan ran out. */ out?: boolean; finish?: { outcome: string; summary: string; choice?: string }; made: number; said: number; timer?: NodeJS.Timeout; off: () => void }
 const live = new Map<number, Live>()
 export const liveRuns = () => [...live.values()].map(l => ({ run: l.runId, task: l.taskId, agent: l.agent.id, thread: l.thread.id, since: l.since }))
-/** What a run costs is known when it ends. Until then its budget counts as spent, so runs side by side cannot pass a limit together. */
-const held = (runs: Live[]) => runs.reduce((n, l) => n + (l.agent.run_budget || 0), 0)
+/** What a run costs is known when it ends. Until then it counts with what this agent's runs cost on average, or with what it has cost so far if that is more. Not with its whole budget: that is a brake for one that goes wrong, and one large budget would keep everybody else from starting. */
+const USUAL = 5
+const usual = (a: any) => Math.min(a.run_budget || Infinity, one<{ c: number | null }>('select avg(cost) c from (select cost from runs where agent_id=? and ended_at is not null and cost>0 order by id desc limit 20)', a.id)!.c ?? USUAL)
+const held = (runs: Live[]) => runs.reduce((n, l) => n + Math.max(usual(l.agent), l.thread.live), 0)
 let busy = false, again = false
 export async function dispatch() {
   if (busy) { again = true; return }
@@ -301,22 +303,37 @@ export async function dispatch() {
 }
 /** One long conversation and the log are written by one hand. Everything else runs side by side, each task in a session of its own. */
 const atOnce = (a: any) => a.context === 'continuous' || a.duty === 'journal' ? 1 : a.max_parallel || Infinity
-async function round() {
-  for (const t of tasks(`t.status='ready' and t.agent_id is not null and t.not_before<=?`, Date.now())) {
-    // A run that waits for the captain does not hold up the others.
-    if ([...live.values()].filter(l => l.thread.state !== 'waiting').length >= capacity().crew || !hasRoom() || overLimit(held([...live.values()]))) return
-    if (!isOpen(t.project) || own(t.project, 'paused', false)) continue
-    const a = one('select * from agents where id=? and enabled=1 and archived=0', t.agent_id)
-    // Started again while its last run is still stopping: that one ends first.
-    if ([...live.values()].some(l => l.taskId === t.id)) continue
-    const mine = [...live.values()].filter(l => l.agent.id === a?.id)
-    if (!a || mine.length >= atOnce(a)) continue
-    if (!route(chosen(a.backend), true).use) continue
-    if (a.day_budget > 0 && spentToday(a.id) + held(mine) >= a.day_budget) continue
-    if (t.depends.length && one<{ n: number }>(`select count(*) n from tasks where id in (${t.depends.map(Number).join(',')}) and status not in ('done','canceled')`)!.n) continue
-    await begin(t, agentOut(a))
-  }
+const money = (n: number) => `$${n.toFixed(2)}`
+const spoken = (spent: number, runs: Live[]) => `${money(spent)} is spent${runs.length ? `, and about ${money(held(runs))} is set aside for what is under way` : ''}`
+/** Why a task that is up next does not start now, in words for the captain. Nothing if it may. The dispatcher goes by this too, so what the board says is what holds it. */
+export function heldBack(t: any): string | undefined {
+  const runs = [...live.values()], a = one('select * from agents where id=?', t.agent_id)
+  if (!a || a.archived) return 'Its agent is gone.'
+  if (!isOpen(t.project)) return 'Its project is closed.'
+  if (own(t.project, 'paused', false)) return 'The crew is paused.'
+  if (!a.enabled) return `${a.name} is off duty.`
+  if (t.not_before > Date.now()) return `It starts ${new Date(t.not_before).toLocaleString('en-GB', { timeZone: config.timezone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })} at the latest.`
+  const before = t.depends.length ? all<{ id: number }>(`select id from tasks where id in (${t.depends.map(Number).join(',')}) and status not in ('done','canceled')`) : []
+  if (before.length) return `It waits for ${before.map(x => tag(x.id)).join(', ')}.`
+  // Started again while its last run is still stopping: that one ends first.
+  if (runs.some(l => l.taskId === t.id)) return 'Its last run is still stopping.'
+  const mine = runs.filter(l => l.agent.id === a.id), most = atOnce(a)
+  if (mine.length >= most) return `${a.context === 'continuous' ? `${a.name} keeps one long conversation, which takes one task at a time` : a.duty === 'journal' ? 'The log is written by one hand' : `${a.name} is set to ${most} at once`}. Under way: ${mine.map(l => `${tag(l.taskId)}${l.thread.state === 'waiting' ? ' (waits for you)' : ''}`).join(', ')}.`
+  const { use, stop } = route(chosen(a.backend), true)
+  if (!use) return stop?.why ?? 'What pays for it cannot be used now.'
+  const spent = spentToday(a.id)
+  if (a.day_budget > 0 && spent + held(mine) >= a.day_budget) return `${a.name} may spend ${money(a.day_budget)} a day: ${spoken(spent, mine)}.`
+  // A run that waits for the captain does not hold up the others.
+  const { crew, max } = capacity()
+  if (runs.filter(l => l.thread.state !== 'waiting').length >= crew) return `The crew takes ${crew} at once.`
+  if (!hasRoom()) return lowMemory() ? 'The server is short of memory.' : `All ${max} sessions are busy, yours included.`
+  if (overLimit(held(runs))) return `Automatic work may cost ${money(dayLimit())} a day: ${spoken(automaticToday(), runs)}.`
 }
+async function round() {
+  for (const t of tasks(`t.status='ready' and t.agent_id is not null and t.not_before<=?`, Date.now())) if (!heldBack(t)) await begin(t, agentOut(one('select * from agents where id=?', t.agent_id)))
+}
+/** Tasks as the board shows them: those that are up next say what they wait for. */
+export const withHeld = <T extends Record<string, any>>(t: T) => ({ ...t, held: t.status === 'ready' && t.agent_id ? heldBack(t) ?? '' : '' })
 const git = (cwd: string, ...args: string[]) => new Promise<string>((ok, no) => execFile('git', ['-C', cwd, ...args], { timeout: 60_000 }, (e, out, err) => e ? no(new Error(err.trim() || e.message)) : ok(out.trim())))
 async function workdir(t: any, a: any) {
   const cwd = t.cwd || a.cwd
@@ -494,7 +511,7 @@ const ok = (v: unknown) => ({ content: [{ type: 'text' as const, text: typeof v 
 const no = (e: any) => ({ content: [{ type: 'text' as const, text: e?.message ?? String(e) }], isError: true })
 const taskId = z.union([z.number(), z.string()]).describe('Task number, such as 12 or "T-12"')
 const num = (v: number | string) => { const n = Number(String(v).replace(/^T-/i, '')); if (!Number.isInteger(n)) throw new Problem(`"${v}" is not a task number.`); return n }
-const brief = (t: any) => ({ id: tag(t.id), title: t.title, status: t.status, agent: t.agent_id, priority: t.priority, parent: t.parent_id ? tag(t.parent_id) : undefined, waits_for: t.depends.length ? t.depends.map(tag) : undefined })
+const brief = (t: any) => ({ id: tag(t.id), title: t.title, status: t.status, agent: t.agent_id, priority: t.priority, parent: t.parent_id ? tag(t.parent_id) : undefined, waits_for: t.depends.length ? t.depends.map(tag) : undefined, not_started: t.held || undefined })
 const findAgent = (project: string, v?: string) => { if (!v) return undefined; const a = agents(project).find(x => x.id === v || x.name.toLowerCase() === v.toLowerCase()); if (!a) throw new Problem(`No agent is called "${v}". Use team_overview to see them.`); return a }
 
 /** Wraps what a tool does, so that a problem reaches Claude as an answer. */
@@ -532,7 +549,7 @@ function crewTools(t: Thread) {
   const here = (v: number | string) => { const n = num(v); if (taskById(n).project !== t.project) throw new Problem(`${tag(n)} belongs to another project.`, 404); return n }
   const base: any[] = [
     tool('team_overview', 'Lists the agents with their roles and goals, and how much open work each has.', {}, guard(() => ({ project: projectById(t.project).name, mission: own(t.project, 'mission', ''), agents: agents(t.project).map(a => ({ id: a.id, name: a.name, role: a.role, goal: a.goal, reports_to: a.reports_to, enabled: a.enabled, open_tasks: one(`select count(*) n from tasks where agent_id=? and status in ('ready','running')`, a.id)?.n })) }))),
-    tool('list_tasks', 'Lists tasks on the board.', { status: z.enum(STATUSES).optional(), agent: z.string().optional().describe('Agent name or id') }, guard(a => tasks(`t.project=? and t.kind='task' and (? is null or t.status=?) and (? is null or t.agent_id=?)`, t.project, a.status ?? null, a.status ?? null, findAgent(t.project, a.agent)?.id ?? null, findAgent(t.project, a.agent)?.id ?? null).slice(0, 100).map(brief))),
+    tool('list_tasks', 'Lists tasks on the board.', { status: z.enum(STATUSES).optional(), agent: z.string().optional().describe('Agent name or id') }, guard(a => tasks(`t.project=? and t.kind='task' and (? is null or t.status=?) and (? is null or t.agent_id=?)`, t.project, a.status ?? null, a.status ?? null, findAgent(t.project, a.agent)?.id ?? null, findAgent(t.project, a.agent)?.id ?? null).slice(0, 100).map(withHeld).map(brief))),
     tool('get_task', 'Reads one task in full, with its comments and runs.', { task: taskId }, guard(a => { const p = taskPage(here(a.task)); return { ...brief(p), brief: p.brief, acceptance: p.acceptance, comments: p.commentList.map((c: any) => `${c.author}: ${c.body}`), runs: p.runList.map((r: any) => ({ outcome: r.outcome, summary: r.summary, verdict: r.verdict, score: r.score })), reports: p.reportList.map(({ id, title, kind, created_at }: ReportSummary) => ({ id, title, kind, created_at })) } })),
     tool('create_task', 'Puts a task on the board. With an agent it starts as soon as that agent is free; without one it waits in the inbox for the person to assign.', {
       title: z.string(), brief: z.string().describe('Everything the agent needs: context, files, constraints. It sees nothing of this conversation.'), acceptance: z.string().describe('How to tell that it is done'),
