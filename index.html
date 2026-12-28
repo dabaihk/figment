@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Figment | Self-hosted web UI for Claude Code and Codex CLI</title>
+  <meta name="description" content="Run Claude Code and Codex CLI sessions in parallel on your server. Use Figment to review file changes, answer questions and retry blocked tasks in one queue.">
+  <link rel="canonical" href="https://dabaihk.github.io/figment/">
+  <link rel="alternate" hreflang="en" href="https://dabaihk.github.io/figment/">
+  <link rel="alternate" hreflang="zh-Hans" href="https://dabaihk.github.io/figment/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://dabaihk.github.io/figment/">
+  <link rel="icon" href="assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="assets/figment.css">
+  <meta property="og:site_name" content="Figment">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:locale:alternate" content="zh_CN">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://dabaihk.github.io/figment/">
+  <meta property="og:title" content="Figment | Self-hosted web UI for Claude Code and Codex CLI">
+  <meta property="og:description" content="Run Claude Code and Codex CLI sessions in parallel on your server. Use Figment to review file changes, answer questions and retry blocked tasks in one queue.">
+  <meta property="og:image" content="https://dabaihk.github.io/figment/assets/queue.png">
+  <meta property="og:image:width" content="1348">
+  <meta property="og:image:height" content="685">
+  <meta property="og:image:alt" content="A failed import holds up a second task. Four other decisions await review in Figment.">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "@id": "https://dabaihk.github.io/figment/#figment",
+  "name": "Figment",
+  "url": "https://dabaihk.github.io/figment/",
+  "description": "Run Claude Code and Codex CLI sessions in parallel on your server. Use Figment to review file changes, answer questions and retry blocked tasks in one queue.",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux",
+  "softwareRequirements": "Node.js >= 22.18, Git",
+  "license": "https://github.com/dabaihk/figment/blob/main/LICENSE",
+  "image": "https://dabaihk.github.io/figment/assets/queue.png",
+  "sameAs": "https://github.com/dabaihk/figment",
+  "isBasedOn": {
+    "@type": "SoftwareSourceCode",
+    "name": "Figment",
+    "codeRepository": "https://github.com/dabaihk/figment",
+    "programmingLanguage": "TypeScript",
+    "license": "https://github.com/dabaihk/figment/blob/main/LICENSE"
+  }
+}
+  </script>
+  <script defer src="assets/demo.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="assets/icon.svg" alt="">Figment</div>
+  <div class="pair">
+    <a href="zh/" id="language" class="outline" lang="zh-CN" hreflang="zh-Hans">中文</a>
+    <a href="https://github.com/dabaihk/figment">GitHub ↗</a>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <h1>One queue for <b><span>Claude Code</span> and <span>Codex CLI</span></b></h1>
+    <p class="intro">Figment is a self-hosted, open-source web UI for running coding agents in parallel. See which tasks need you and what each one holds up. Try five decisions on the Bridge.</p>
+    <div class="quick"><a href="#install">Install Figment</a><a href="#questions">Providers and costs</a><a href="#waiting">How the queue works</a></div>
+  </section>
+  <div id="demo" hidden>
+    <section class="mock" aria-label="Interactive simulation of the Bridge">
+      <div class="line"><span class="kicker">Bridge · Demo</span><span id="progress" class="counter" aria-live="polite"></span></div>
+      <div class="columns">
+        <nav id="cards" aria-label="Choose a card"></nav>
+        <article tabindex="-1" id="panel"></article>
+      </div>
+    </section>
+    <div class="note"><p>Simulation with sample data. No model calls, file writes or sign-in.</p><button id="restart">↺ Start over</button></div>
+  </div>
+  <noscript><p>The interactive simulation requires JavaScript. Open the screenshots below to see the real interface.</p></noscript>
+  <details>
+    <summary>See the real Bridge with a sample project</summary>
+    <p>A failed import holds up one more task. Leave a note and choose <strong>Run again</strong> to retry with instructions. Below it, a review, a file write, a question and a plan await separate decisions.</p>
+    <img src="assets/queue.png" width="1348" height="685" loading="lazy" alt="A failed import holds up a second task. Four other decisions await review in Figment.">
+    <p>These screenshots come from a <a href="https://github.com/dabaihk/figment/blob/422a6b4ad92e01b830ab6cc9af99d4d1d79fa665/test/seed.ts">scripted test project</a>. The times and costs are illustrative.</p>
+    <img src="assets/waits.png" width="1348" height="256" loading="lazy" alt="In the test, 10 of 12 runs needed no intervention. The sum of waits was 35 seconds.">
+  </details>
+  <section class="copy" id="waiting">
+    <h2>Which coding session needs you first?</h2>
+    <p>Figment puts decisions ahead of finished work in each project. It ranks decisions by priority, then by how many pending tasks depend on each one, then by how long each has waited. If two equally urgent tasks are waiting, the import blocking a second task comes before the question about button colour. <a href="https://github.com/dabaihk/figment/blob/422a6b4ad92e01b830ab6cc9af99d4d1d79fa665/server/attention.ts#L103-L121">See the sorting code</a>.</p>
+    <p id="wait-time"><strong>Why can a five-minute meeting add ten minutes of waiting?</strong> If two requests wait through the entire meeting, Figment records five minutes for each. It adds those waits together. Snoozing hides a card while its wait continues. The digest covers the time since you last chose <strong>Caught up</strong>, up to seven days. <a href="https://github.com/dabaihk/figment/blob/422a6b4ad92e01b830ab6cc9af99d4d1d79fa665/server/attention.ts#L124-L138">Check the calculation</a> or inspect <a href="https://github.com/dabaihk/figment/blob/main/docs/api.md#bridge-attention">GET /api/attention</a>.</p>
+  </section>
+  <section class="copy" id="questions">
+    <h2>Before you connect a coding agent</h2>
+    <div class="split">
+      <section id="providers">
+        <h3>Can I run Claude Code and Codex CLI together?</h3>
+        <p>Yes. Choose a program for each agent or personal session. A Claude Code session can ask about a file change while a Codex session waits for a design choice. Answer both in the same project’s Bridge. Each reply goes to the session that asked.</p>
+      </section>
+      <section id="codex">
+        <h3>Can I use Codex without Claude?</h3>
+        <p>Yes, for sessions and agents. Install <code>codex</code> on the host and select it explicitly. In Settings, sign in with ChatGPT or configure an OpenAI API key. Claude remains the default and powers features such as dictation correction. <a href="https://github.com/dabaihk/figment/blob/main/docs/codex.md">Codex setup and limitations</a>.</p>
+      </section>
+      <section id="cost">
+        <h3>What does Figment cost?</h3>
+        <p>Figment’s code is <a href="https://github.com/dabaihk/figment/blob/main/LICENSE">MIT-licensed</a>. The demo needs no account. Live sessions use your provider plan or billable API access. Figment estimates Codex costs from token counts. Check your provider for the actual bill.</p>
+      </section>
+      <section id="data">
+        <h3>What stays on the server?</h3>
+        <p>Figment runs on your machine and keeps project and task records in SQLite. Live model requests send prompts and relevant context to the selected provider. Optional usage sharing is off until you opt in. <a href="https://github.com/dabaihk/figment/blob/main/docs/architecture.md">How Figment stores work</a>.</p>
+      </section>
+    </div>
+  </section>
+  <section class="copy" id="install">
+    <h2>How do I run Figment locally?</h2>
+    <p>Use Git and Node.js 22.18 or newer. Figment runs as one Node.js process with SQLite and has been tested on Linux x64. These commands start a local copy from the default branch.</p>
+    <pre><code>git clone https://github.com/dabaihk/figment.git
+cd figment
+npm ci
+npm run build
+npm start</code></pre>
+    <p>Open the local address printed in the terminal and enter the token for this run. Choose your provider in Settings. In a scratch project, try asking a session to use its question tool to ask who will read your README. Answer from the Bridge.</p>
+    <p><strong>Access to Figment includes a terminal.</strong> Anyone who can sign in can run commands as the service account. Keep it on localhost and use an <a href="https://github.com/dabaihk/figment/blob/main/docs/deploy.md#through-ssh">SSH tunnel</a> for a remote server. Read the <a href="https://github.com/dabaihk/figment/blob/main/SECURITY.md">security guide</a> before sharing access.</p>
+  </section>
+</main>
+<footer>
+  <span><a href="https://github.com/dabaihk/figment/blob/main/LICENSE">MIT</a> · <a href="https://github.com/dabaihk/figment/blob/main/docs/architecture.md">Architecture</a> · <a href="llms.txt">Docs index</a> · <a href="https://github.com/dabaihk/figment/issues">Report an issue</a></span>
+  <a class="action" href="https://github.com/dabaihk/figment">View Figment on GitHub ↗</a>
+</footer>
+<template id="vera"><img src="assets/vera.webp" alt=""></template>
+<template id="mei"><img src="assets/mei.webp" alt=""></template>
+</body>
+</html>

@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Figment | 自托管的 Claude Code 和 Codex CLI 网页管理工具</title>
+  <meta name="description" content="Figment 是开源的自托管网页应用，可以同时管理 Claude Code 和 Codex CLI 会话。在同一个队列里审核文件改动、回答提问、重试受阻任务。在线演示无需登录或 API 密钥。">
+  <link rel="canonical" href="https://dabaihk.github.io/figment/zh/">
+  <link rel="alternate" hreflang="en" href="https://dabaihk.github.io/figment/">
+  <link rel="alternate" hreflang="zh-Hans" href="https://dabaihk.github.io/figment/zh/">
+  <link rel="alternate" hreflang="x-default" href="https://dabaihk.github.io/figment/">
+  <link rel="icon" href="../assets/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../assets/figment.css">
+  <meta property="og:site_name" content="Figment">
+  <meta property="og:locale" content="zh_CN">
+  <meta property="og:locale:alternate" content="en_US">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://dabaihk.github.io/figment/zh/">
+  <meta property="og:title" content="Figment | 自托管的 Claude Code 和 Codex CLI 网页管理工具">
+  <meta property="og:description" content="Figment 是开源的自托管网页应用，可以同时管理 Claude Code 和 Codex CLI 会话。在同一个队列里审核文件改动、回答提问、重试受阻任务。在线演示无需登录或 API 密钥。">
+  <meta property="og:image" content="https://dabaihk.github.io/figment/assets/queue.png">
+  <meta property="og:image:width" content="1348">
+  <meta property="og:image:height" content="685">
+  <meta property="og:image:alt" content="Figment 中的数据导入失败，另一项任务也在等待。队列中还有四件事待处理。">
+  <meta name="twitter:card" content="summary_large_image">
+  <script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "SoftwareApplication",
+  "@id": "https://dabaihk.github.io/figment/#figment",
+  "name": "Figment",
+  "url": "https://dabaihk.github.io/figment/zh/",
+  "description": "Figment 是开源的自托管网页应用，可以同时管理 Claude Code 和 Codex CLI 会话。在同一个队列里审核文件改动、回答提问、重试受阻任务。在线演示无需登录或 API 密钥。",
+  "applicationCategory": "DeveloperApplication",
+  "operatingSystem": "Linux",
+  "softwareRequirements": "Node.js >= 22.18, Git",
+  "license": "https://github.com/dabaihk/figment/blob/main/LICENSE",
+  "image": "https://dabaihk.github.io/figment/assets/queue.png",
+  "sameAs": "https://github.com/dabaihk/figment",
+  "isBasedOn": {
+    "@type": "SoftwareSourceCode",
+    "name": "Figment",
+    "codeRepository": "https://github.com/dabaihk/figment",
+    "programmingLanguage": "TypeScript",
+    "license": "https://github.com/dabaihk/figment/blob/main/LICENSE"
+  }
+}
+  </script>
+  <script defer src="../assets/demo.js"></script>
+</head>
+<body>
+<header>
+  <div class="brand"><img src="../assets/icon.svg" alt="">Figment</div>
+  <div class="pair">
+    <a href="../" id="language" class="outline" lang="en" hreflang="en">English</a>
+    <a href="https://github.com/dabaihk/figment">GitHub ↗</a>
+  </div>
+</header>
+<main>
+  <section class="hero">
+    <h1>在一个队列里管理 <b><span>Claude Code</span> 和 <span>Codex CLI</span></b></h1>
+    <p class="intro">Figment 是一款可以自己部署的开源网页应用，支持多个编程助手并行工作。打开 Bridge，就能看到哪些任务在等你，以及还有多少工作受它影响。试着处理下面这五件事。</p>
+    <div class="quick"><a href="#install">本地安装</a><a href="#questions">模型与费用</a><a href="#waiting">队列原理</a></div>
+  </section>
+  <div id="demo" hidden>
+    <section class="mock" aria-label="Bridge 互动演示">
+      <div class="line"><span class="kicker">Bridge · 互动演示</span><span id="progress" class="counter" aria-live="polite"></span></div>
+      <div class="columns">
+        <nav id="cards" aria-label="选择卡片"></nav>
+        <article tabindex="-1" id="panel"></article>
+      </div>
+    </section>
+    <div class="note"><p>使用示例数据模拟操作。无需登录，不调用模型，也不会写入文件。</p><button id="restart">↺ 重新体验</button></div>
+  </div>
+  <noscript><p>互动演示需要 JavaScript。可以展开下面的截图查看实际界面。</p></noscript>
+  <details>
+    <summary>查看示例项目的真实界面</summary>
+    <p>导入失败后，另一项任务也被卡住了。可以留言并点 <strong>Run again</strong> 让助手按指示重试。下面还有报告审核、文件写入、提问和方案审批等你处理。</p>
+    <img src="../assets/queue.png" width="1348" height="685" loading="lazy" alt="Figment 中的数据导入失败，另一项任务也在等待。队列中还有四件事待处理。">
+    <p>截图来自<a href="https://github.com/dabaihk/figment/blob/422a6b4ad92e01b830ab6cc9af99d4d1d79fa665/test/seed.ts">模拟测试项目</a>，时间和费用仅作示例。</p>
+    <img src="../assets/waits.png" width="1348" height="256" loading="lazy" alt="测试中，12 次运行有 10 次无需人工介入，等待时间合计 35 秒。">
+  </details>
+  <section class="copy" id="waiting">
+    <h2>多个编程助手同时等你，先看哪个？</h2>
+    <p>在每个项目里，Figment 先列出需要你做决定的事项，再列出已完成的工作。待处理事项先看优先级，再看各自卡住了多少个待办任务，最后看等待时长。比如两件事同样紧急，数据导入还卡住了另一项任务，就会排在询问按钮颜色的会话前面。<a href="https://github.com/dabaihk/figment/blob/422a6b4ad92e01b830ab6cc9af99d4d1d79fa665/server/attention.ts#L103-L121">查看排序代码</a>。</p>
+    <p id="wait-time"><strong>开了五分钟会，为什么累计等待增加了十分钟？</strong>如果两项请求从头等到尾，Figment 会把各自的五分钟加起来。用 Snooze 暂时收起卡片时，等待仍在计时。统计从上次点击 <strong>Caught up</strong> 开始，最多回看七天。可以查阅<a href="https://github.com/dabaihk/figment/blob/422a6b4ad92e01b830ab6cc9af99d4d1d79fa665/server/attention.ts#L124-L138">计算方法</a>和 <a href="https://github.com/dabaihk/figment/blob/main/docs/api.md#bridge-attention">GET /api/attention 接口</a>。</p>
+  </section>
+  <section class="copy" id="questions">
+    <h2>接入编程助手之前</h2>
+    <div class="split">
+      <section id="providers">
+        <h3>Claude Code 和 Codex CLI 可以同时用吗？</h3>
+        <p>可以。每个助手或个人会话都能单独选择程序。Claude Code 想修改文件，Codex 同时在等你确认设计方案，两件事可以在同一项目的 Bridge 上处理。回复会分别回到原会话。</p>
+      </section>
+      <section id="codex">
+        <h3>可以只用 Codex 吗？</h3>
+        <p>个人会话和助手可以只用 Codex。在服务器上安装 <code>codex</code>，新建会话或配置助手时主动选用它。在 Settings 里可以登录 ChatGPT 或配置 OpenAI API 密钥。默认程序仍是 Claude，语音输入纠错等功能也需要 Claude。<a href="https://github.com/dabaihk/figment/blob/main/docs/codex.md">查看 Codex 配置和限制</a>。</p>
+      </section>
+      <section id="cost">
+        <h3>使用 Figment 要付费吗？</h3>
+        <p>Figment 代码采用 <a href="https://github.com/dabaihk/figment/blob/main/LICENSE">MIT 许可证</a>。此处的演示无需账号。实际运行会话会使用模型服务的套餐额度或按 API 用量收费。Figment 根据令牌用量估算 Codex 的费用，实际金额以服务商的账单为准。</p>
+      </section>
+      <section id="data">
+        <h3>自托管时，哪些数据会留在服务器上？</h3>
+        <p>Figment 在自己的机器上运行，用 SQLite 保存项目和任务记录。调用在线模型时，提示词和相关上下文会发送给所选服务商。可选的使用情况分享在你同意前保持关闭。<a href="https://github.com/dabaihk/figment/blob/main/docs/architecture.md">了解数据存储方式</a>。</p>
+      </section>
+    </div>
+  </section>
+  <section class="copy" id="install">
+    <h2>如何在本地运行 Figment？</h2>
+    <p>需要 Git 和 Node.js 22.18 或更新版本。Figment 使用一个 Node.js 进程和 SQLite，已在 Linux x64 上测试。以下命令从默认分支启动本地版本。</p>
+    <pre><code>git clone https://github.com/dabaihk/figment.git
+cd figment
+npm ci
+npm run build
+npm start</code></pre>
+    <p>打开终端打印的本地地址，输入本次启动时生成的令牌，在 Settings 里配置模型服务。可以先在一个空项目里新建会话，让助手用提问工具询问 README 的目标读者，再到 Bridge 上回答。</p>
+    <p><strong>Figment 包含终端功能。</strong>能登录的人可以用服务账号执行命令。请保留本机监听设置，远程访问可使用 <a href="https://github.com/dabaihk/figment/blob/main/docs/deploy.md#through-ssh">SSH 隧道</a>。开放访问前先读<a href="https://github.com/dabaihk/figment/blob/main/SECURITY.md">安全说明</a>。</p>
+  </section>
+</main>
+<footer>
+  <span><a href="https://github.com/dabaihk/figment/blob/main/LICENSE">MIT</a> · <a href="https://github.com/dabaihk/figment/blob/main/docs/architecture.md">架构</a> · <a href="../llms.txt">文档索引</a> · <a href="https://github.com/dabaihk/figment/issues">反馈问题</a></span>
+  <a class="action" href="https://github.com/dabaihk/figment">在 GitHub 上查看 Figment ↗</a>
+</footer>
+<template id="vera"><img src="../assets/vera.webp" alt=""></template>
+<template id="mei"><img src="../assets/mei.webp" alt=""></template>
+</body>
+</html>

@@ -1,0 +1,19 @@
+# Figment (dabaihk/figment)
+
+> Figment is an MIT-licensed, self-hosted web UI for running Claude Code and Codex CLI sessions on a server. Each project has one decision queue called the Bridge. Live sessions need model access. The public interactive demo uses simulated data.
+
+## Start here
+
+- [Interactive example and local setup](https://dabaihk.github.io/figment/)
+- [中文演示与安装说明](https://dabaihk.github.io/figment/zh/)
+- [Repository and quickstart](https://github.com/dabaihk/figment)
+- [Server deployment and SSH access](https://github.com/dabaihk/figment/blob/main/docs/deploy.md)
+- [Security and command execution](https://github.com/dabaihk/figment/blob/main/SECURITY.md)
+
+## How it works
+
+- [Decision ordering and wait times](https://dabaihk.github.io/figment/#waiting)
+- [Queue implementation](https://github.com/dabaihk/figment/blob/main/server/attention.ts)
+- [Session and project architecture](https://github.com/dabaihk/figment/blob/main/docs/architecture.md)
+- [Codex configuration, sign-in, costs and limits](https://github.com/dabaihk/figment/blob/main/docs/codex.md)
+- [Setup API and Bridge data](https://github.com/dabaihk/figment/blob/main/docs/api.md)
