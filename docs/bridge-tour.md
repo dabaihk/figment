@@ -1,6 +1,6 @@
 # Five decisions, one queue
 
-[Figment](../README.md) · [中文导览](bridge-tour.zh-CN.md) · [Try it locally](../README.md#try-it)
+[Figment](../README.md) · [Try the interactive demo](https://dabaihk.github.io/figment/) · [中文导览](bridge-tour.zh-CN.md) · [Run locally](../README.md#try-it)
 
 The overnight import failed. A coding session wants to write a file. Another asks whether a button should be blue or green. Which one would you open first?
 
@@ -45,7 +45,7 @@ Use **J** and **K** to move between cards and **O** to open the selected item. F
 
 In this test, 10 of 12 runs went through without the captain. The five decisions above include questions from personal sessions, so their count can differ from the number of crew runs that needed help.
 
-Figment [adds up the time each decision waited](../server/attention.ts). If two requests wait through the same five-minute meeting, the total is ten minutes. That makes it useful for spotting delays across parallel work. The figures here come from the test, including the sample cost.
+Figment [adds up the time each decision waited](api.md#how-long-did-work-wait-for-a-decision). If two requests wait through the same five-minute meeting, the total is ten minutes. That makes it useful for spotting delays across parallel work. The figures here come from the test, including the sample cost.
 
 ## Try one decision in your own project
 

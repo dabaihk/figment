@@ -103,3 +103,23 @@ Use the active project's `x-figment-project` header. Times are Unix milliseconds
 - `POST /api/attention/read` accepts `{"keys":["report:17","report:18"],"unread":false}`. Only the named reports change. A task key changes the task alone.
 - `POST /api/attention/snooze` accepts a live card key and either minutes or an absolute until between five minutes and fourteen days ahead. It returns the stored key and until.
 - Send that pair to `POST /api/attention/unsnooze`. A changed deadline returns 409. An expired or resolved card returns `{"restored":false}`. Refresh attention to see the current queue.
+
+### How long did work wait for a decision?
+
+In `GET /api/attention`, `digest.waited` is the total number of milliseconds that decisions in this project waited for you. The window starts at `digest.from`, the later of seven days ago and the last time you chose **Caught up**. An open decision continues to accumulate time, even while snoozed.
+
+Suppose a file write and a design question both wait from 09:00 to 09:05. If those are the only waits, this is the relevant part of the response after you answer both.
+
+```json
+{
+  "digest": {
+    "waits": 2,
+    "waited": 600000,
+    "median": 300000
+  }
+}
+```
+
+Five minutes passed. The two sessions accumulated ten minutes of waiting between them. For a count of decisions you can act on right now, count entries in `items` with `level` equal to `decide`. The historical `waits` count includes decisions already answered.
+
+See the [calculation](../server/attention.ts), [sample Bridge](bridge-tour.md#how-long-did-the-crew-wait) and [interactive demo](https://dabaihk.github.io/figment/#waiting).

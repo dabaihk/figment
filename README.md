@@ -1,10 +1,23 @@
 # Figment
 
-Figment is a self-hosted web UI for **Claude Code and Codex CLI**. Run coding agents side by side on your server. One queue shows which tasks are waiting on you and what each one holds up. Review a change, answer a question or retry a failed task right there.
+Figment is an open-source, self-hosted web UI for **Claude Code and Codex CLI**. Run coding agents side by side on your server. Each project has one decision queue, the Bridge, where you can review a change, answer a question or retry a blocked task.
 
-[See five decisions on the Bridge](docs/bridge-tour.md) · [中文导览](docs/bridge-tour.zh-CN.md) · [Try it locally](#try-it) · [Install on a server](#install-it-on-a-server)
+[Try the interactive demo](https://dabaihk.github.io/figment/) · [中文演示](https://dabaihk.github.io/figment/zh/) · [Run locally](#try-it) · [Install on a server](#install-it-on-a-server)
+
+The demo uses sample data and needs no account. [Walk through all five decisions](docs/bridge-tour.md) or [read the tour in Chinese](docs/bridge-tour.zh-CN.md).
 
 ![Figment puts a failed import first because it has red alert priority and another task depends on it](docs/images/decision.png)
+
+## Can Claude Code and Codex CLI run together?
+
+Yes. Choose the program for each agent or personal session. For example, Claude Code can ask to write a file while Codex asks you to choose a design. Answer both on the Bridge. Each answer goes back to the session that asked.
+
+| Question | How Figment works |
+| --- | --- |
+| Can I use Codex alone? | Yes, for agents and personal sessions. Install `codex` on the host and select it explicitly. Claude is the default and still handles dictation correction. See [Codex setup and limits](docs/codex.md). |
+| What does it cost? | Figment is [MIT-licensed](LICENSE). Live sessions use your provider plan or billable API access. Figment [estimates Codex costs](docs/codex.md#dollars) from token counts. |
+| Where does the work run? | The [Node.js server](docs/architecture.md) runs on your machine and keeps project and task records in SQLite. Live requests send prompts and relevant context to your model provider. |
+| Which decision comes first? | The Bridge sorts by priority, then by the number of tasks waiting on the decision, then by time spent waiting. [See how waiting time is counted](docs/api.md#how-long-did-work-wait-for-a-decision). |
 
 ## One captain, a crew of agents
 

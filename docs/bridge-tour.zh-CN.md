@@ -1,6 +1,6 @@
 # 五件事等你拍板，先看哪一件？
 
-[Figment](../README.md) · [English](bridge-tour.md) · [本地安装](../README.md#try-it)
+[Figment](../README.md) · [中文互动演示](https://dabaihk.github.io/figment/zh/) · [English](bridge-tour.md) · [本地安装](../README.md#try-it)
 
 昨晚的数据没导入成功，一个编程助手在等你批准写文件，另一个在问按钮用蓝色还是绿色。你会先切到哪个终端？
 
@@ -45,7 +45,7 @@ Mei 测出首页耗时 0.31 秒，资料库页面耗时 0.84 秒，两次请求�
 
 这次测试里，团队运行了 12 次，其中 10 次无需你介入。上面那五张卡片里还有个人会话提出的问题，所以卡片数和需要你介入的团队运行次数可能不同。
 
-Figment 会[逐项累加等待时间](../server/attention.ts)。假如你开了五分钟会，两项请求从头等到尾，合计就是十分钟。截图里的耗时和金额都来自模拟测试。
+Figment 会[逐项累加等待时间](https://dabaihk.github.io/figment/zh/#wait-time)。假如你开了五分钟会，两项请求从头等到尾，合计就是十分钟。截图里的耗时和金额都来自模拟测试。[查看接口返回值示例](api.md#how-long-did-work-wait-for-a-decision)。
 
 ## 自己试一次
 
