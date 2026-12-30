@@ -7,12 +7,24 @@ export const project = kept(() => sessionStorage) || kept(() => localStorage) ||
 export function openProject(id: string, to = '/') { try { sessionStorage.setItem('figment:project', id); localStorage.setItem('figment:project', id) } catch { /* full */ } location.href = to }
 try { sessionStorage.setItem('figment:project', project) } catch { /* full */ }
 
+// ---------------------------------------------------------------- for a bug report
+export type Trouble = { at: number; text: string; method?: string; path?: string }
+/** The last errors of this tab. They stay here unless the person reports a bug. */
+export const troubles: Trouble[] = []
+export function trouble(text: string, method?: string, path?: string) {
+  const same = troubles.findIndex(t => t.text === text && t.method === method && t.path === path); if (same >= 0) troubles.splice(same, 1)
+  troubles.push({ at: Date.now(), text: text.slice(0, 1000), method, path }); if (troubles.length > 10) troubles.shift()
+}
+/** The page the person was on before the one that reports bugs, without the names and numbers in its address. */
+export const visited = { page: '' }
+export const visit = (path: string) => { if (path !== '/bug') visited.page = '/' + path.split('/').filter(Boolean).map((p, i) => !i || ['new', 'edit', 'faces'].includes(p) ? p : ':id').join('/') }
+
 export async function api<T = any>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response
   try { r = await fetch(path, { method, headers: { 'x-figment': '1', 'x-figment-project': project, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }) }
-  catch { throw new Error('The server cannot be reached. Check the connection and try again.') }
+  catch { trouble('The server cannot be reached.', method, path.split('?')[0]); throw new Error('The server cannot be reached. Check the connection and try again.') }
   const v = await r.json().catch(() => ({ error: `The server answered with ${r.status}.` }))
-  if (!r.ok) throw new Error(v.error ?? `The server answered with ${r.status}.`)
+  if (!r.ok) { const e = v.error ?? `The server answered with ${r.status}.`; trouble(`${r.status} ${e}`, method, path.split('?')[0]); throw new Error(e) }
   return v
 }
 

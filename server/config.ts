@@ -47,6 +47,8 @@ export const config = {
   appDir: resolve(import.meta.dirname, '..'),
   /** What ops/updater.ts found. Beside the installed copy, and root's like it. The variables are for tests only. */
   updates: resolve(env.FIGMENT_TEST_UPDATES || `${resolve(import.meta.dirname, '..')}-updates`),
+  /** Where bug reports go, when the person sends one (server/bugs.ts). The variable is for tests only. */
+  bugs: env.FIGMENT_TEST_BUGS || 'https://usage.dabai.uk/v1/bugs',
   updatesEvery: num(env.FIGMENT_TEST_UPDATES_EVERY, 60_000),
   claudeDir: resolve(env.CLAUDE_CONFIG_DIR ?? join(homedir(), '.claude')),
   roots: (list(env.FIGMENT_ROOTS).length ? list(env.FIGMENT_ROOTS) : [homedir()]).map(p => resolve(p)),

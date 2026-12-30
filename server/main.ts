@@ -26,6 +26,7 @@ import * as self from './self.ts'
 import * as stats from './stats.ts'
 import * as updates from './updates.ts'
 import { chooseUsage, startUsage, usage } from './usage.ts'
+import * as bugs from './bugs.ts'
 import * as attention from './attention.ts'
 import { settle } from './cards.ts'
 import { followUp } from './followup.ts'
@@ -59,8 +60,10 @@ const readAccount = login
 // ---------------------------------------------------------------- routes
 type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who; /** The one the page is on. */ readonly project: string }
 type Handler = (c: Ctx) => unknown
-const routes: { method: string; match: RegExp; run: Handler }[] = []
-const on = (method: string, path: string, h: Handler) => routes.push({ method, match: new RegExp(`^${path.replace(/:n/g, '(\\d+)').replace(/:id/g, '([\\w-]+)')}$`), run: h })
+const routes: { method: string; path: string; match: RegExp; run: Handler }[] = []
+const on = (method: string, path: string, h: Handler) => routes.push({ method, path, match: new RegExp(`^${path.replace(/:n/g, '(\\d+)').replace(/:id/g, '([\\w-]+)')}$`), run: h })
+/** A request without the names and numbers in its address, for bug reports. */
+const pattern = (method: string, path: string) => { const r = routes.find(r => r.method === method && r.match.exec(path)); return r ? `${method} ${r.path}` : 'Another request' }
 /** Names the pages that are on disk now, so that a tab from before an update can tell that it is old. */
 const build = () => { try { return /<script[^>]* src="([^"]+)"/.exec(readFileSync(join(import.meta.dirname, '../dist/index.html'), 'utf8'))?.[1] ?? '' } catch { return '' } }
 const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Missing ${what}.`); return v }
@@ -101,6 +104,8 @@ on('PUT', '/api/usage-sharing', c => {
   if (typeof c.body?.enabled !== 'boolean') throw new Problem('Choose whether to share usage data.')
   return chooseUsage(c.body.enabled)
 })
+on('POST', '/api/bugs/details', c => ({ details: bugs.details(c.body, pattern) }))
+on('POST', '/api/bugs', c => bugs.report(c.body))
 on('GET', '/api/updates', () => updates.updates())
 on('PUT', '/api/updates', c => { if (typeof c.body.automatic !== 'boolean') throw new Problem('Say whether updates install themselves.'); return updates.setAutomatic(c.body.automatic) })
 on('POST', '/api/updates/check', () => updates.check())
@@ -302,7 +307,7 @@ const server = createServer(async (req, res) => {
     createReadStream(hit).on('error', () => res.destroy()).pipe(res)
   } catch (e: any) {
     const code = e instanceof Problem || e instanceof backends.Wrong ? e.status : 500
-    if (code === 500) console.error(e)
+    if (code === 500) { console.error(e); bugs.noteError(pattern(req.method ?? '', (req.url ?? '').split('?')[0]), e) }
     if (!res.headersSent) send(res, code, { error: code === 500 ? `Something went wrong: ${e.message}` : e.message })
     else res.end()
   }
@@ -361,4 +366,4 @@ server.listen(config.port, '127.0.0.1', () => {
 let stopping = false
 const stop = async () => { if (stopping) return; stopping = true; setTimeout(() => process.exit(0), 12_000); const gone = T.leave(); team.leave(); term.closeAll(); server.close(); await gone; process.exit(0) }
 process.on('SIGTERM', stop); process.on('SIGINT', stop)
-process.on('unhandledRejection', e => console.error('unhandled', e))
+process.on('unhandledRejection', e => { console.error('unhandled', e); bugs.noteError('unhandled', e) })

@@ -4,9 +4,10 @@ import * as L from 'lucide-react'
 import './styles.css'
 import { say } from './voice.ts'
 import { UpdateBanner } from './updates.tsx'
-import { connect, go, listen, online, useLocal, useRoute, useStore } from './store.ts'
+import { connect, go, listen, online, trouble, useLocal, useRoute, useStore, visit } from './store.ts'
+import { BugReport } from './bugs.tsx'
 import { Avatar, Button, Empty, Link, Loading, Overlays, useAgents, useAppState, useMoods, type Icon } from './ui.tsx'
-import { Guard } from './content.tsx'
+import { Guard, said } from './content.tsx'
 import { Home, useAttention } from './home.tsx'
 import { Threads, useThreads } from './threads.tsx'
 import { Board, TaskEditor, TaskPage } from './board.tsx'
@@ -28,7 +29,7 @@ const owner = (p: string) => p.startsWith('/tasks') ? '/board' : p.startsWith('/
 function Palette({ onClose }: { onClose: () => void }) {
   const [q, set] = useState(''), [at, setAt] = useState(0), rows = useThreads() ?? [], agents = useAgents() ?? []
   const all = useMemo(() => { const w = q.toLowerCase().split(/\s+/).filter(Boolean), hit = (s: string) => w.every(x => s.toLowerCase().includes(x)); return [
-    ...[['New task', '/board/new', L.Plus], ['New agent', '/team/new', L.UserRoundPlus], ['New standing order', '/triggers/new', L.ScrollText], ['New workflow', '/workflows/new', L.Workflow], ['New session', '/threads', L.SquarePen], ['New project', '/projects/new', L.FolderPlus], ['Set up this project', '/setup', L.ListChecks], ['Projects', '/projects', L.Boxes], [say.log, '/journal', L.NotebookPen], ['Open a terminal', '/files?tab=terminal', L.SquareTerminal]].map(([l, to, I]: any) => ({ l, to, i: <I size={16} />, s: 'Action' })), ...NAV.map(([to, l, I]) => ({ l, to, i: <I size={16} />, s: 'Page' })), ...agents.map(a => ({ l: a.name, to: `/team/${a.id}`, i: <Avatar agent={a} size={18} />, s: a.role })), ...rows.map(r => ({ l: r.title, to: `/threads/${r.id}`, i: <L.MessageSquare size={16} />, s: 'Session' }))].filter(x => hit(`${x.l} ${x.s}`)).slice(0, 30) }, [q, rows, agents])
+    ...[['New task', '/board/new', L.Plus], ['New agent', '/team/new', L.UserRoundPlus], ['New standing order', '/triggers/new', L.ScrollText], ['New workflow', '/workflows/new', L.Workflow], ['New session', '/threads', L.SquarePen], ['New project', '/projects/new', L.FolderPlus], ['Set up this project', '/setup', L.ListChecks], ['Projects', '/projects', L.Boxes], ['Report a bug', '/bug', L.Bug], [say.log, '/journal', L.NotebookPen], ['Open a terminal', '/files?tab=terminal', L.SquareTerminal]].map(([l, to, I]: any) => ({ l, to, i: <I size={16} />, s: 'Action' })), ...NAV.map(([to, l, I]) => ({ l, to, i: <I size={16} />, s: 'Page' })), ...agents.map(a => ({ l: a.name, to: `/team/${a.id}`, i: <Avatar agent={a} size={18} />, s: a.role })), ...rows.map(r => ({ l: r.title, to: `/threads/${r.id}`, i: <L.MessageSquare size={16} />, s: 'Session' }))].filter(x => hit(`${x.l} ${x.s}`)).slice(0, 30) }, [q, rows, agents])
   const run = (x?: { to: string }) => { if (x) { onClose(); go(x.to) } }
   return <><div className="veil" onClick={onClose} /><div className="palette" role="dialog" aria-label="Go to"><input autoFocus value={q} placeholder="Go to a session, an agent or a page" onChange={e => { set(e.target.value); setAt(0) }} onKeyDown={e => { if (e.key === 'Escape') onClose(); if (e.key === 'ArrowDown') { e.preventDefault(); setAt(a => Math.min(all.length - 1, a + 1)) } if (e.key === 'ArrowUp') { e.preventDefault(); setAt(a => Math.max(0, a - 1)) } if (e.key === 'Enter') run(all[at]) }} /><div>{all.map((x, i) => <button type="button" key={x.to + x.l} className={i === at ? 'on' : ''} ref={i === at ? e => e?.scrollIntoView({ block: 'nearest' }) : undefined} onClick={() => run(x)}>{x.i}<span className="clip">{x.l}</span><small>{x.s}</small></button>)}{!all.length && <p className="muted pad">Nothing matches.</p>}</div></div></>
 }
@@ -47,6 +48,7 @@ function App() {
     known.current = now
   }, [q])
   const feel = useMoods().reload; useEffect(() => { const t = setInterval(() => { if (!document.hidden) feel() }, 60_000); return () => clearInterval(t) }, [feel]) // time alone makes them bored
+  useEffect(() => visit(path), [path])
   const on = owner(path); let page: ReactNode
   const [a, b, c] = parts
   if (!a) page = <Home />
@@ -65,12 +67,14 @@ function App() {
   else if (a === 'files') page = <Files />
   else if (a === 'projects') page = b === 'new' ? <ProjectNew /> : b ? <ProjectEditor key={b} id={b} /> : <Projects />
   else if (a === 'settings') page = <Settings />
+  else if (a === 'bug') page = <BugReport />
   else page = <div className="page"><Empty icon={L.Orbit} title={say.nowhere} action={<Button onClick={() => go('/')}>Back to the {say.home.toLowerCase()}</Button>}>{say.nowhereMore}</Empty></div>
   return <div className="app"><nav className="rail" aria-label="Main"><Link to="/" className="ship" title={`${ship}. ${say.slogan}`}><img src="/icon.svg" alt="" /><b>{ship}</b></Link><ProjectMenu />{NAV.map(([to, l, I]) => <Link key={to} to={to} className={`${on === to ? 'on' : ''} ${to === '/threads' ? 'apart' : ''}`}><I size={20} strokeWidth={1.9} />{l}{to === '/' && decide.length > 0 && <em>{decide.length}</em>}{to === '/' && !decide.length && reading > 0 && <em style={{ background: 'var(--run)', color: '#fff' }}>{reading}</em>}</Link>)}
     <button type="button" className="push big" onClick={() => setPalette(true)} title="Go to anything (Ctrl+K)"><L.Search size={19} />Go to</button><Link to="/settings" className={path === '/settings' ? 'on' : ''}><L.Settings size={20} strokeWidth={1.9} />Settings</Link></nav>
-    <main>{slow && <div className="banner warn"><L.WifiOff size={16} />{say.lost}</div>}{BUILD.startsWith('/assets/') && !!s?.build && s.build !== BUILD && <div className="banner"><L.RefreshCw size={16} />{say.newer}<Button small onClick={() => location.reload()}>Reload</Button></div>}<UpdateBanner /><Guard key={path} fallback={again => <div className="page"><Empty icon={L.TriangleAlert} title="This page ran into an error" action={<Button onClick={again}>Try again</Button>}>The rest of the site still works.</Empty></div>}>{page}</Guard></main>{palette && <Palette onClose={() => setPalette(false)} />}<Overlays /></div>
+    <main>{slow && <div className="banner warn"><L.WifiOff size={16} />{say.lost}</div>}{BUILD.startsWith('/assets/') && !!s?.build && s.build !== BUILD && <div className="banner"><L.RefreshCw size={16} />{say.newer}<Button small onClick={() => location.reload()}>Reload</Button></div>}<UpdateBanner /><Guard key={path} fallback={again => <div className="page"><Empty icon={L.TriangleAlert} title="This page ran into an error" action={<div className="row"><Button onClick={again}>Try again</Button><Button onClick={() => go('/bug')}>Report a bug</Button></div>}>The rest of the site still works.</Empty></div>}>{page}</Guard></main>{palette && <Palette onClose={() => setPalette(false)} />}<Overlays /></div>
 }
 for (const k of Object.keys(localStorage)) if (k.startsWith('lonevoyager:')) { localStorage.setItem(k.replace('lonevoyager:', 'figment:'), localStorage.getItem(k)!); localStorage.removeItem(k) } // from before the name Figment
 try { applyTheme(JSON.parse(localStorage.getItem('figment:theme') ?? '"dark"')) } catch { /* default */ }
+addEventListener('error', e => { if (e.error) trouble(said(e.error)) }); addEventListener('unhandledrejection', e => trouble(said(e.reason)))
 connect()
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>)

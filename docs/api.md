@@ -67,6 +67,8 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `GET /api/backends` | The ways to pay: `claude`, `codex`, `claude-api`, `openai-api`, with cap, dollars billed this month, fallback, and the last four characters of a key |
 | `PUT /api/backends/<id>` | `{ "enabled": true, "cap": 50, "fallback": "claude-api", "standard": true }`, each optional. A key cannot be on without a cap; only the same program can take over; `standard` is what pays for Claude where nothing is chosen |
 | `PUT /api/backends/<id>/key` | `{ "key": "…" }` enters or replaces a key. `DELETE` removes it. No answer holds one |
+| `POST /api/bugs/details` | `{ "page", "browser", "screen", "errors" }` becomes the technical details of a bug report, as text, without paths, addresses and keys. Nothing is sent |
+| `POST /api/bugs` | `{ "what": "…", "contact": "", "details": "…" }` sends a bug report to the makers of Figment, as it stands, and answers with its number |
 | `GET /api/updates` | Which commit runs, and the newest release: `state` is `current`, `newer`, `own`, `none`, `off` or `unknown` |
 | `PUT /api/updates` | `{ "automatic": false }` leaves new releases to you |
 | `POST /api/updates/check`, `/install` | Asks the updater to look, or to install the newest release |
@@ -103,3 +105,23 @@ Use the active project's `x-figment-project` header. Times are Unix milliseconds
 - `POST /api/attention/read` accepts `{"keys":["report:17","report:18"],"unread":false}`. Only the named reports change. A task key changes the task alone.
 - `POST /api/attention/snooze` accepts a live card key and either minutes or an absolute until between five minutes and fourteen days ahead. It returns the stored key and until.
 - Send that pair to `POST /api/attention/unsnooze`. A changed deadline returns 409. An expired or resolved card returns `{"restored":false}`. Refresh attention to see the current queue.
+
+### How long did work wait for a decision?
+
+In `GET /api/attention`, `digest.waited` is the total number of milliseconds that decisions in this project waited for you. The window starts at `digest.from`, the later of seven days ago and the last time you chose **Caught up**. An open decision continues to accumulate time, even while snoozed.
+
+Suppose a file write and a design question both wait from 09:00 to 09:05. If those are the only waits, this is the relevant part of the response after you answer both.
+
+```json
+{
+  "digest": {
+    "waits": 2,
+    "waited": 600000,
+    "median": 300000
+  }
+}
+```
+
+Five minutes passed. The two sessions accumulated ten minutes of waiting between them. For a count of decisions you can act on right now, count entries in `items` with `level` equal to `decide`. The historical `waits` count includes decisions already answered.
+
+See the [calculation](../server/attention.ts), [sample Bridge](bridge-tour.md#how-long-did-the-crew-wait) and [interactive demo](https://dabaihk.github.io/figment/#waiting).
