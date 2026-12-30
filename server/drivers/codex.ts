@@ -514,6 +514,8 @@ const schema = (t: Tool) => { const { $schema, ...s } = z.toJSONSchema(z.object(
 // ---------------------------------------------------------------- the driver
 let looked: { at: number; version: string } | undefined
 const version = () => new Promise<string>((ok, no) => execFile(config.codexPath, ['--version'], { env: childEnv({ CODEX_HOME: config.codexHome }), timeout: 20_000 }, (e, out) => e ? no(new Error('Codex is not installed on this server, or it does not start.')) : ok(/\d+\.\d+\.\d+\S*/.exec(out)?.[0] ?? 'unknown')))
+/** Known once Codex was used. */
+export const codexVersion = () => looked?.version
 let there: { at: number; value: Promise<boolean> } | undefined
 /** Asked by every page, so the answer may be some minutes old. */
 export const isInstalled = () => { if (!there || Date.now() - there.at > HOUR / 6) there = { at: Date.now(), value: version().then(() => true, () => false) }; return there.value }

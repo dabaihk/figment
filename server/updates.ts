@@ -12,7 +12,7 @@ import * as term from './term.ts'
 
 const HOUR = 3_600_000, file = join(config.updates, 'status.json')
 const parse = (f: string) => { try { return JSON.parse(readFileSync(f, 'utf8')) } catch { return undefined } }
-const version = parse(join(config.appDir, 'version.json')) as { commit: string; date: string; changed: boolean } | undefined
+export const version = parse(join(config.appDir, 'version.json')) as { commit: string; date: string; changed: boolean } | undefined
 const status = () => parse(file) as Status | undefined
 const automatic = () => setting('updates_automatic', true)
 /** An updater that was cut off, by a restart of the machine, does not work for ever. */

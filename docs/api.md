@@ -67,6 +67,8 @@ curl -s http://localhost:8790/api/setup/check -H "Authorization: Bearer $TOKEN" 
 | `GET /api/backends` | The ways to pay: `claude`, `codex`, `claude-api`, `openai-api`, with cap, dollars billed this month, fallback, and the last four characters of a key |
 | `PUT /api/backends/<id>` | `{ "enabled": true, "cap": 50, "fallback": "claude-api", "standard": true }`, each optional. A key cannot be on without a cap; only the same program can take over; `standard` is what pays for Claude where nothing is chosen |
 | `PUT /api/backends/<id>/key` | `{ "key": "…" }` enters or replaces a key. `DELETE` removes it. No answer holds one |
+| `POST /api/bugs/details` | `{ "page", "browser", "screen", "errors" }` becomes the technical details of a bug report, as text, without paths, addresses and keys. Nothing is sent |
+| `POST /api/bugs` | `{ "what": "…", "contact": "", "details": "…" }` sends a bug report to the makers of Figment, as it stands, and answers with its number |
 | `GET /api/updates` | Which commit runs, and the newest release: `state` is `current`, `newer`, `own`, `none`, `off` or `unknown` |
 | `PUT /api/updates` | `{ "automatic": false }` leaves new releases to you |
 | `POST /api/updates/check`, `/install` | Asks the updater to look, or to install the newest release |
