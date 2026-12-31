@@ -4,12 +4,30 @@ import { basename, dirname, join, resolve } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
 import { createRequire } from 'node:module'
 
+// Only the tunnel setup needs this. Even children with an implicit environment (e.g. git) must not inherit it.
+delete process.env.CLOUDFLARE_KEY
+
 // Installations from before the name Figment keep their settings, their database and the headers their Cloudflare rules set.
-const old = Object.keys(process.env).some(k => k.startsWith('LONEVOYAGER_')) && !Object.keys(process.env).some(k => k.startsWith('FIGMENT_'))
+// Adding the mobile origin alone does not migrate the admin login or the data directory.
+const keys = Object.keys(process.env)
+const old = keys.some(k => k.startsWith('LONEVOYAGER_')) && !keys.some(k => k.startsWith('FIGMENT_') && k !== 'FIGMENT_MOBILE_ORIGIN')
 const env: Record<string, string | undefined> = old ? Object.fromEntries(Object.entries(process.env).map(([k, v]) => [k.replace(/^LONEVOYAGER_/, 'FIGMENT_'), v])) : process.env
 const list = (v: string | undefined) => (v ?? '').split(',').map(s => s.trim()).filter(Boolean)
 const num = (v: string | undefined, d: number) => (v && Number.isFinite(Number(v)) ? Number(v) : d)
 const fixed = (v: string | undefined, example: number) => (num(v, example) === example ? 0 : num(v, 0))
+
+/** Match the authority the tunnel preserves. Reject paths and URL spellings that the parser silently rewrites. */
+export function mobileOrigin(value = '', admin = '') {
+  if (!value) return
+  const url = URL.parse(value)
+  const debug = /^http:\/\/(localhost|127\.0\.0\.1):[1-9]\d*$/i.test(value)
+  if (!url || url.origin !== value.toLowerCase() || url.port === '0' || url.hostname.length > 253 ||
+    (!debug && url.protocol !== 'https:') || !url.hostname.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)) ||
+    url.hostname === admin.toLowerCase().split(':')[0]) {
+    throw new Error('FIGMENT_MOBILE_ORIGIN requires a dedicated HTTPS origin without a path, or an HTTP loopback host and port for debugging.')
+  }
+  return url
+}
 
 /** The Claude Code program that comes with the Agent SDK for this platform. */
 function bundled() {
@@ -26,6 +44,7 @@ export const config = {
   port: num(env.FIGMENT_PORT, 8790),
   /** Public host name behind the edge. Requests for it must carry the edge's certificate assertion. */
   hostname: env.FIGMENT_HOSTNAME ?? '',
+  mobile: mobileOrigin(process.env.FIGMENT_MOBILE_ORIGIN ?? env.FIGMENT_MOBILE_ORIGIN, env.FIGMENT_HOSTNAME),
   /** Only the hash is kept here, so reading this machine's files does not give the token away. */
   edgeSha: env.FIGMENT_EDGE_SHA256 ?? '',
   /** `fingerprint=name`, comma separated. Only these client certificates get in. */
@@ -79,7 +98,7 @@ export function childEnv(extra: Record<string, string> = {}): Record<string, str
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(process.env)) {
     if (v === undefined) continue
-    if (/^(FIGMENT|LONEVOYAGER)_/.test(k) || k === 'CLAUDECODE' || k === 'NODE_OPTIONS' || BILLED.includes(k)) continue
+    if (/^(FIGMENT|LONEVOYAGER)_/.test(k) || k === 'CLOUDFLARE_KEY' || k === 'CLAUDECODE' || k === 'NODE_OPTIONS' || BILLED.includes(k)) continue
     if (k.startsWith('CLAUDE_') && !['CLAUDE_CONFIG_DIR', 'CLAUDE_CODE_OAUTH_TOKEN'].includes(k)) continue
     out[k] = v
   }

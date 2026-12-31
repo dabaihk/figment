@@ -1,9 +1,27 @@
 // Talks to the server: plain requests, plus one socket that says what changed and streams the open threads.
 import { useCallback, useEffect, useReducer, useRef, useState, useSyncExternalStore } from 'react'
 
+/** WKWebView opens /#mobile?project=…&page=…&id=… . Resolve it before any project-scoped reads. */
+function mobileLink() {
+  const prefix = '#mobile?'
+  if (!location.hash.startsWith(prefix)) return
+  const q = new URLSearchParams(location.hash.slice(prefix.length)), project = q.get('project') ?? '', page = q.get('page') ?? '', id = q.get('id') ?? ''
+  const key = /^[\w-]{1,64}$/
+  if (!key.test(project)) return { to: '/projects' }
+  let to = '/' // home, bridge or an unknown page
+  if (page === 'task') to = /^[1-9]\d*$/.test(id) && Number.isSafeInteger(Number(id)) ? `/tasks/${id}` : '/board'
+  else if (page === 'crew') to = '/team'
+  else if (page === 'agent') to = key.test(id) && id !== 'new' && id !== 'faces' ? `/team/${id}` : '/team'
+  else if (page === 'thread' || page === 'threads') to = page === 'thread' && key.test(id) ? `/threads/${id}` : '/threads?list'
+  else if (['board', 'team', 'comms', 'workflows', 'triggers', 'skills', 'reports', 'performance', 'files', 'journal', 'setup', 'projects', 'settings'].includes(page)) to = `/${page}`
+  return { project, to }
+}
+const initial = mobileLink()
+if (initial) history.replaceState(null, '', initial.to)
+
 /** The project this page is on. Each tab keeps its own; a new one opens on the last chosen. */
 const kept = (s: () => Storage) => { try { return s().getItem('figment:project') } catch { return null } }
-export const project = kept(() => sessionStorage) || kept(() => localStorage) || 'main'
+export const project = initial?.project || kept(() => sessionStorage) || kept(() => localStorage) || 'main'
 export function openProject(id: string, to = '/') { try { sessionStorage.setItem('figment:project', id); localStorage.setItem('figment:project', id) } catch { /* full */ } location.href = to }
 try { sessionStorage.setItem('figment:project', project) } catch { /* full */ }
 
@@ -12,7 +30,7 @@ export async function api<T = any>(method: string, path: string, body?: unknown)
   try { r = await fetch(path, { method, headers: { 'x-figment': '1', 'x-figment-project': project, ...(body !== undefined ? { 'content-type': 'application/json' } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) }) }
   catch { throw new Error('The server cannot be reached. Check the connection and try again.') }
   const v = await r.json().catch(() => ({ error: `The server answered with ${r.status}.` }))
-  if (!r.ok) throw new Error(v.error ?? `The server answered with ${r.status}.`)
+  if (!r.ok) throw Object.assign(new Error(v.error ?? `The server answered with ${r.status}.`), { status: r.status })
   return v
 }
 
@@ -45,13 +63,13 @@ export function hold(key: string, on: any, off: any, l: Listener) { held.set(key
 export const listen = (l: Listener) => { listeners.add(l); return () => { listeners.delete(l) } }
 
 // ---------------------------------------------------------------- cached reads
-type Entry = { path: string; data?: any; error?: string; subs: Set<() => void>; what: string[]; busy?: boolean; again?: boolean; text?: string }
+type Entry = { path: string; data?: any; error?: string; status?: number; subs: Set<() => void>; what: string[]; busy?: boolean; again?: boolean; text?: string }
 const entries = new Map<string, Entry>()
 async function load(e: Entry) {
   if (!e.subs.size) { entries.delete(e.path); return }
   if (e.busy) { e.again = true; return }
   e.busy = true
-  try { const d = await api('GET', e.path), t = JSON.stringify(d); if (t !== e.text || e.error) { e.text = t; e.data = d; e.error = undefined; e.subs.forEach(s => s()) } } catch (x: any) { e.error = x.message; e.subs.forEach(s => s()) }
+  try { const d = await api('GET', e.path), t = JSON.stringify(d); if (t !== e.text || e.error) { e.text = t; e.data = d; e.error = undefined; e.status = undefined; e.subs.forEach(s => s()) } } catch (x: any) { e.error = x.message; e.status = x.status; e.subs.forEach(s => s()) }
   e.busy = false
   if (e.again) { e.again = false; void load(e) }
 }
@@ -66,7 +84,7 @@ export function useApi<T = any>(path: string | null, what: string[] = []) {
     return () => { e!.subs.delete(tick) }
   }, [path, key])
   const e = path ? entries.get(path) : undefined
-  return { data: e?.data as T | undefined, error: e?.error, reload: useCallback(() => { const x = path && entries.get(path); if (x) void load(x) }, [path]) }
+  return { data: e?.data as T | undefined, error: e?.error, errorStatus: e?.status, reload: useCallback(() => { const x = path && entries.get(path); if (x) void load(x) }, [path]) }
 }
 
 // ---------------------------------------------------------------- threads
@@ -108,6 +126,14 @@ export function useThread(id: string) {
 // ---------------------------------------------------------------- addresses
 const here = store(location.pathname + location.search)
 addEventListener('popstate', () => here.set(location.pathname + location.search))
+addEventListener('hashchange', () => {
+  const link = mobileLink()
+  if (!link) return
+  if (link.project && link.project !== project) return location.reload() // start with fresh project data
+  history.replaceState(null, '', link.to)
+  here.set(link.to)
+  document.querySelector('main')?.scrollTo(0, 0)
+})
 export function go(to: string, replace = false) { if (to === here.get()) return; history[replace ? 'replaceState' : 'pushState'](null, '', to); here.set(to); if (!replace) document.querySelector('main')?.scrollTo(0, 0) }
 export function useRoute() { const u = new URL(useStore(here), location.origin); return { path: u.pathname, parts: u.pathname.split('/').filter(Boolean), q: u.searchParams } }
 

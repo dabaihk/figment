@@ -12,6 +12,7 @@ import { isInstalled, fullAccess } from './drivers/codex.ts'
 import { all, one, run, setSetting, setting } from './db.ts'
 import { bus, changed } from './bus.ts'
 import * as auth from './auth.ts'
+import * as mobile from './mobile.ts'
 import * as T from './threads.ts'
 import * as team from './team.ts'
 import * as prices from './prices.ts'
@@ -68,7 +69,7 @@ const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Mi
 /** Nothing where Codex is not installed. Who is signed in is only told to the page of the settings. */
 const codexState = async () => await isInstalled() ? { account: codexAccount.account().state, models: T.models('codex'), limits: setting('limits:codex', {}), full: fullAccess() } : null
 on('GET', '/api/state', async c => ({
-  build: build(), who: c.who, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), plans: team.plansOut(c.project), credits: usesCredits(), prices: { source: prices.SOURCE, date: prices.DATE }, automatic: team.automaticToday(), timezone: config.timezone,
+  build: build(), who: { name: c.who.name, via: c.who.via }, captain: faces.captain(), account: await readAccount(), limits: setting('limits', {}), project: projects.projectById(c.project), projects: config.projects, paused: projects.own(c.project, 'paused', false), mission: projects.own(c.project, 'mission', ''), dayLimit: team.dayLimit(), plans: team.plansOut(c.project), credits: usesCredits(), prices: { source: prices.SOURCE, date: prices.DATE }, automatic: team.automaticToday(), timezone: config.timezone,
   backends: backends.brief(), codex: await codexState(), models: T.models(), modes: T.MODES, efforts: T.EFFORTS, roots: files.rootList(), cwd: projects.projectById(c.project).folder, asks: T.pendingAsks().filter(a => T.thread(a.thread).project === c.project), live: team.liveRuns(), spend: stats.spend(),
   slots: { used: T.liveThreads().length, ...T.capacity(), working: team.liveRuns().length, low: T.lowMemory(), chosen: { max: setting('max_live', 0), crew: setting('max_crew', 0) } }, port: config.port, title: config.title, host: { name: hostname(), user: userInfo().username, load: loadavg()[0] / cpus().length, memory: 1 - T.freeMemory() / totalmem() },
   folders: [...new Set(T.listThreads(c.project).map(t => t.cwd).filter(Boolean))].slice(0, 30),
@@ -265,9 +266,39 @@ async function readBody(req: IncomingMessage, max = 25_000_000) {
 }
 /** Pages say which project they are on; a plain link says it in the address. One that is gone is an error, never another project. */
 const projectFor = (req: IncomingMessage, q: URLSearchParams) => projects.projectById(String(req.headers['x-figment-project'] || q.get('project') || projects.HOME)).id
+/** A device may manage its own access. Only a local or certificate login can manage pairings. */
+async function mobileAPI(req: IncomingMessage, res: ServerResponse, path: string, who: auth.Who) {
+  if (req.headers.origin !== undefined && !auth.ownPage(req, who)) throw new Problem('Wrong origin.', 403)
+  if (req.method !== 'GET') {
+    const body = await readBody(req, 2048)
+    if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length) throw new Problem('Expected an empty object.')
+  }
+  if (who.via === 'mobile') {
+    if (who.bearer && auth.identify(req)) {
+      if (path === '/api/mobile/session' && req.method === 'POST') {
+        const { cookie, expires } = mobile.session(who)
+        res.setHeader('set-cookie', cookie)
+        return send(res, 200, { expires })
+      }
+      if (path === '/api/mobile/self' && req.method === 'DELETE') return send(res, 200, mobile.revoke(who.id))
+    }
+  } else {
+    if (path === '/api/mobile' && req.method === 'GET') return send(res, 200, mobile.status())
+    if (path === '/api/mobile/invite' && req.method === 'POST') return send(res, 200, mobile.invite())
+    const device = /^\/api\/mobile\/devices\/([\w-]+)$/.exec(path)
+    if (device && req.method === 'DELETE') return send(res, 200, mobile.revoke(device[1]))
+  }
+  throw new Problem('This login cannot manage those settings.', 403)
+}
 const server = createServer(async (req, res) => {
   try {
+    if (!auth.validRequest(req)) throw new Problem('Invalid host or origin.', 403)
     const url = new URL(req.url ?? '/', 'http://x'), path = url.pathname
+    if (auth.isMobileHost(req)) {
+      if (path === '/local' || path.startsWith('/hooks/')) throw new Problem('Local access only.', 403)
+      if (req.method !== 'GET' && req.headers['x-figment'] !== '1') throw new Problem('Missing write header.', 403)
+      if (path === '/api/mobile/pair' && req.method === 'POST') return send(res, 200, mobile.pair(await readBody(req, 2048)))
+    }
     // Hook calls come from this machine and carry their own secret in the path.
     const h = /^\/hooks\/([\w-]{20,})$/.exec(path)
     if (h && req.method === 'POST' && auth.isLocalHost(req)) { trig.hook(h[1], await readBody(req, 200_000)); return send(res, 202, { accepted: true }) }
@@ -278,15 +309,20 @@ const server = createServer(async (req, res) => {
       res.writeHead(303, { 'set-cookie': `figment_local=${visit}; HttpOnly; SameSite=Strict; Path=/`, location: '/' }); return res.end()
     }
     const who = auth.identify(req)
-    if (!who) return send(res, 403, { error: 'A client certificate on the access list is needed.' })
+    if (!who) return send(res, 403, { error: auth.isMobileHost(req) ? 'Pair this device to continue.' : 'A client certificate on the access list is needed.' })
     if (path.startsWith('/api/') && auth.crossSite(req)) return send(res, 403, { error: 'This request did not come from the site itself.' })
+    if (path.startsWith('/api/') && req.method !== 'GET' && (!auth.ownPage(req, who) || req.headers['x-figment'] !== '1')) throw new Problem('This request did not come from the site itself.', 403)
+    if (path === '/api/mobile' || path.startsWith('/api/mobile/')) return await mobileAPI(req, res, path, who)
     if (path === '/api/raw') { const f = files.raw(need(url.searchParams.get('path'), 'path')); res.writeHead(200, { ...HEADERS, 'content-type': 'application/octet-stream', 'content-disposition': `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}` }); return res.end(f.body) }
     if (path === '/api/journal.md') { res.writeHead(200, { ...HEADERS, 'content-type': 'text/markdown; charset=utf-8', 'content-disposition': 'attachment; filename="captains-log.md"' }); return res.end(journal.markdown(projectFor(req, url.searchParams))) }
     if (path.startsWith('/api/')) {
-      if (req.method !== 'GET' && (!auth.ownPage(req) || req.headers['x-figment'] !== '1')) return send(res, 403, { error: 'This request did not come from the site itself.' })
       for (const r of routes) {
         const m = r.method === req.method && r.match.exec(path)
-        if (m) return send(res, 200, await r.run({ q: url.searchParams, body: req.method === 'GET' ? {} : await readBody(req), p: m.slice(1), who, get project() { return projectFor(req, url.searchParams) } }))
+        if (!m) continue
+        const body = req.method === 'GET' ? {} : await readBody(req)
+        // A device may have been revoked while uploading the body.
+        if (who.via === 'mobile' && req.method !== 'GET' && !auth.identify(req)) throw new Problem('Device access ended.', 403)
+        return send(res, 200, await r.run({ q: url.searchParams, body, p: m.slice(1), who, get project() { return projectFor(req, url.searchParams) } }))
       }
       return send(res, 404, { error: 'No such address.' })
     }
@@ -313,21 +349,24 @@ const wss = new WebSocketServer({ noServer: true, maxPayload: 8_000_000, perMess
 server.on('upgrade', (req, socket, head) => {
   socket.on('error', () => socket.destroy())
   try {
-    if (req.url !== '/ws' || !auth.identify(req) || !auth.ownPage(req)) return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
-    wss.handleUpgrade(req, socket, head, ws => connect(ws))
+    const who = req.url === '/ws' && auth.validRequest(req) && auth.identify(req)
+    if (!who || auth.crossSite(req) || !auth.ownPage(req, who)) return void socket.end('HTTP/1.1 403 Forbidden\r\n\r\n')
+    wss.handleUpgrade(req, socket, head, ws => connect(ws, who))
   } catch { socket.destroy() }
 })
 const say = (ws: WebSocket, m: unknown) => { if (ws.readyState === 1 && ws.bufferedAmount < 30_000_000) ws.send(JSON.stringify(m)) }
 bus.on('changed', what => { for (const ws of wss.clients) say(ws, { t: 'changed', what }) })
 bus.on('event', e => { if (!e.type.startsWith('hook.')) for (const ws of wss.clients) say(ws, { t: 'event', e }) })
 
-function connect(ws: WebSocket) {
+function connect(ws: WebSocket, who: auth.Who) {
   const watching = new Map<string, () => void>(), terms = new Map<string, () => void>()
   let alive = true
   ws.on('error', () => ws.terminate()) // a message that is too large, a broken frame
+  if (who.via === 'mobile') mobile.track(ws, who)
   ws.on('pong', () => { alive = true })
   const beat = setInterval(() => { if (!alive) return ws.terminate(); alive = false; ws.ping() }, 30_000)
   ws.on('message', raw => {
+    if (ws.readyState !== 1 || (who.via === 'mobile' && who.expires <= Date.now())) return ws.terminate()
     let m: any
     try { m = JSON.parse(String(raw)) } catch { return }
     try {
@@ -356,7 +395,8 @@ faces.castCrew(); buildInAll(); attention.startAttention(); T.watchSessions(); p
 startUsage()
 server.listen(config.port, '127.0.0.1', () => {
   console.log(`Figment on 127.0.0.1:${config.port}, folders ${files.rootList().join(', ')}`)
-  if (trial) console.log(`\n  Open   http://localhost:${config.port}/local\n  Token  ${trial}\n`)
+  const local = config.mobile?.host === `localhost:${config.port}` ? '127.0.0.1' : 'localhost'
+  if (trial) console.log(`\n  Open   http://${local}:${config.port}/local\n  Token  ${trial}\n`)
 })
 let stopping = false
 const stop = async () => { if (stopping) return; stopping = true; setTimeout(() => process.exit(0), 12_000); const gone = T.leave(); team.leave(); term.closeAll(); server.close(); await gone; process.exit(0) }

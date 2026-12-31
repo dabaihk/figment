@@ -9,6 +9,8 @@ chmodSync(file, 0o600)
 db.exec(`
 pragma journal_mode = wal;
 pragma foreign_keys = on;
+create table if not exists mobile_devices(
+  id text primary key, name text not null, origin text not null, token_sha text unique not null, created integer not null, expires integer not null);
 create table if not exists agents(
   id text primary key, name text not null, role text not null default '', goal text not null default '',
   instructions text not null default '', icon text not null default 'bot', color integer not null default 0,

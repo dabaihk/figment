@@ -7,7 +7,9 @@ It runs Claude sessions, terminals and a file editor as the account it runs unde
 ## What it checks
 
 - It listens on 127.0.0.1 only.
-- Through a tunnel, a request needs a client certificate whose fingerprint is on your list, and a secret header that only your Cloudflare rule adds. The server keeps the hash of that secret, not the secret.
+- On the certificate admin hostname, a request needs a client certificate whose fingerprint is on your list and a secret header that only your Cloudflare rule adds. The server keeps the hash of that secret.
+- The optional [mobile hostname](docs/mobile-api.md) uses a separate device credential. Only a trusted admin can issue a five-minute invitation. The first scan consumes it. A paired device has full control of the server account for up to 90 days, including the power to run commands. Use **Settings → Phones** to revoke a lost phone immediately. Revocation ends its API, browser and live connections. Inspect the host for commands, jobs and credentials left behind if a device was compromised.
+- Cloudflare terminates TLS for Cloudflare Tunnel. Treat it as a trusted party. Keep tunnel credentials and management API tokens out of the repository and agent environment. Avoid logging authorization headers, cookies, QR codes and pairing responses.
 - On the machine itself, a request needs the local token, if you opened that way in at all.
 - Requests that another site starts are refused, for reading as well as for changing, because browsers send certificates along with them.
 - The file browser stays inside the folders you name and hides files that usually hold keys.

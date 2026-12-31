@@ -43,7 +43,7 @@ function App() {
   useEffect(() => {
     if (!q) return
     const now = new Set(decide.map(i => i.key))
-    if (known.current && notify && document.hidden && Notification.permission === 'granted') for (const i of decide) if (!known.current.has(i.key)) { const n = new Notification(i.title, { body: i.line, tag: i.key, icon: '/icon.svg' }); n.onclick = () => { focus(); go(i.link) } }
+    if (known.current && notify && document.hidden && typeof Notification !== 'undefined' && Notification.permission === 'granted') for (const i of decide) if (!known.current.has(i.key)) { const n = new Notification(i.title, { body: i.line, tag: i.key, icon: '/icon.svg' }); n.onclick = () => { focus(); go(i.link) } }
     known.current = now
   }, [q])
   const feel = useMoods().reload; useEffect(() => { const t = setInterval(() => { if (!document.hidden) feel() }, 60_000); return () => clearInterval(t) }, [feel]) // time alone makes them bored

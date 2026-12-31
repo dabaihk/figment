@@ -45,6 +45,12 @@ You can also start Figment with `ANTHROPIC_API_KEY` set. If Claude is already si
 
 It prints an address and a token for this run. It listens on this machine only.
 
+## iPhone and iPad
+
+The native client lives on the `iOS` branch. In that checkout, open `ios/Figment.xcodeproj` in Xcode and run the **Figment** scheme on iOS 18 or later. For a phone, select your signing team first. See `ios/README.md` on that branch for setup, supported tools and testing.
+
+For a short remote trial, install `cloudflared`, build the web client and run `ops/mobile.ts` instead of `npm start`. Use **Settings → Phones → Pair a phone** on the trusted admin page. Scan the one-time code in the app and check the server address. A paired device has full access, including files and terminals. For a stable hostname and revocation instructions see [mobile tunnels](docs/mobile-tunnel.md).
+
 ## Install it on a server
 
 With systemd, as the account whose sessions and projects it should work with:

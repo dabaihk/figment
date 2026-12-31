@@ -29,6 +29,7 @@ if [ ! -e $f ]; then
   set_() { v=$(printf %s "$2" | sed 's/[&|\\]/\\&/g'); sed -i "s|^$1=.*|$1=$v|" $f; }
   set_ FIGMENT_ROOTS "${FIGMENT_ROOTS:-$home}"; set_ FIGMENT_PORT "${FIGMENT_PORT:-8790}"
   set_ FIGMENT_HOSTNAME "${FIGMENT_HOSTNAME:-}"; set_ FIGMENT_CERTS "${FIGMENT_CERTS:-}"; set_ FIGMENT_TITLE "${FIGMENT_TITLE:-Figment}"
+  set_ FIGMENT_MOBILE_ORIGIN "${FIGMENT_MOBILE_ORIGIN:-}"
   for k in KEEP_FREE_MB DEFAULT_CWD SESSIONS; do v=FIGMENT_$k; [ -z "${!v:-}" ] || set_ $v "${!v}"; done
 fi
 port=$(sed -n "s/^${p}_PORT=//p" $f)
@@ -36,7 +37,10 @@ port=$(sed -n "s/^${p}_PORT=//p" $f)
 # The running copy belongs to root and lies outside the folders agents work in, so they cannot rewrite the site that
 # supervises them. It brings its own Node, so a system upgrade cannot break it.
 new=/opt/$name.new; rm -rf $new; mkdir $new
-cp -r server dist ops package.json node_modules $new/; cp "$(node -p process.execPath)" $new/node
+# Only server sources belong in the installation. Leave local provisioning secrets such as server/.env behind.
+mkdir "$new/server"
+cp -r server/*.ts server/drivers "$new/server/"
+cp -r dist ops package.json node_modules $new/; cp "$(node -p process.execPath)" $new/node
 # Which commit this is, so that the updater knows what is newer. Empty when this folder is not a checkout, or holds changes that are not committed.
 g() { git -c safe.directory='*' -c core.fsmonitor=false "$@" 2>/dev/null; }
 commit=; changed=false

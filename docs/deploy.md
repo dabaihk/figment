@@ -51,6 +51,10 @@ The first project is the folder in `FIGMENT_DEFAULT_CWD`, or the first of `FIGME
 
 An installation from before projects goes on as it was: all it has becomes its first project.
 
+## iOS remote control
+
+Follow [Pair an iPhone](mobile-tunnel.md) to use an outbound tunnel with a separate mobile hostname. Pairing is off by default. The `FIGMENT_MOBILE_ORIGIN` setting and the [mobile API](mobile-api.md) are independent of the administrator's certificate settings.
+
 ## Through SSH
 
 Without a host name the installer opens local access and prints a token once. From your own computer:
