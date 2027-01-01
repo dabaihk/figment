@@ -3,7 +3,7 @@ import { memo, useState } from 'react'
 import * as L from 'lucide-react'
 import { api, short, span, type Item } from './store.ts'
 import type { Icon } from './ui.tsx'
-import { count, Diff, EditDiff, parseDiff, lineDiff, Md, Plus } from './content.tsx'
+import { count, Diff, EditDiff, isMarkdown, parseDiff, lineDiff, Md, Plus } from './content.tsx'
 
 const rel = (p: string, cwd: string) => p?.startsWith(cwd + '/') ? p.slice(cwd.length + 1) : p ?? ''
 export function describe(name: string, i: any, cwd: string): { icon: Icon; verb: string; what: string; group: string } {
@@ -37,10 +37,10 @@ export function ToolInput({ name, input, cwd }: { name: string; input: any; cwd:
   if (name === 'Bash') return <pre className="out">{input.command}</pre>
   if (name === 'Edit') return <EditDiff before={input.old_string ?? ''} after={input.new_string ?? ''} />
   if (name === 'MultiEdit') return <>{input.edits?.map((e: any, i: number) => <EditDiff key={i} before={e.old_string ?? ''} after={e.new_string ?? ''} />)}</>
-  if (name === 'Write') return /\.md$/.test(input.file_path ?? '') ? <Md text={input.content ?? ''} cwd={cwd} /> : <EditDiff before="" after={input.content ?? ''} />
+  if (name === 'Write') return isMarkdown(input.file_path ?? '') ? <Md text={input.content ?? ''} cwd={cwd} /> : <EditDiff before="" after={input.content ?? ''} />
   if (name === 'Patch') { const lines = parseDiff(input.diff ?? ''); return lines.length ? <Diff lines={lines} /> : <pre className="out">{input.diff || (input.files ?? []).join('\n')}</pre> }
-  if (name === 'Agent' || name === 'Task') return <div className="out" style={{ whiteSpace: 'normal' }}><Md text={input.prompt ?? ''} /></div>
-  if (name === 'mcp__crew__file_report') return <Md text={input.body ?? ''} />
+  if (name === 'Agent' || name === 'Task') return <div className="out" style={{ whiteSpace: 'normal' }}><Md cwd={cwd} text={input.prompt ?? ''} /></div>
+  if (name === 'mcp__crew__file_report') return <Md cwd={cwd} text={input.body ?? ''} />
   if (['Read', 'Glob', 'ExitPlanMode'].includes(name)) return Object.keys(input).length > 1 ? <pre className="out">{JSON.stringify(input, null, 1)}</pre> : null
   return <pre className="out">{JSON.stringify(input, null, 1)}</pre>
 }

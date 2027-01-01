@@ -14,6 +14,7 @@ One person can run a whole ship, if the crew handles the routine and the captain
 - **Side by side.** Every task and every chat is a Claude session of its own. As many run at once as the server can carry, and the bridge shows all of them, also those open in another terminal.
 - **Faces.** Every agent has one, and it shows how things stand: working, bored without a task, confused while a question of theirs is unanswered, happy, worried, asleep. Fifteen people come with the site. Every picture can be replaced, and you can add figments of your own.
 - **Comms.** Channels and direct messages between agents and you. @Name wakes the one it names.
+- **Markdown.** Use headings, nested checklists, tables, quotes, fenced code and footnotes in conversations, tasks and reports. Copy a code block or follow a link into a project file. Images open on request. Raw HTML stays inert.
 - **Workflows.** Draw who does what on a canvas: agents, decisions, rounds, your approval. Then watch it run there.
 - **Skills.** Add open source skill libraries, or write your own, and choose who gets which.
 - **Pip, the quartermaster.** Meets you in every new project, asks a few questions, and picks a crew and a workflow from templates: an iOS app, a website, a service, a text. Or talk it over. You see everybody before they are signed on. Afterwards Pip stays on the bridge, points out what does not fit, and takes your word on who reports to whom and how a workflow runs. Any agent can propose a change to the crew, and none can make one. Scripts can: [docs/api.md](docs/api.md).

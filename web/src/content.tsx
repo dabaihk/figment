@@ -1,10 +1,11 @@
 // How text, code and changes are drawn.
-import { Component, memo, useMemo, useState, type ReactNode } from 'react'
-import Markdown from 'react-markdown'
+import { Component, createContext, memo, useContext, useEffect, useId, useMemo, useState, type ReactNode } from 'react'
+import Markdown, { defaultUrlTransform } from 'react-markdown'
+import type { Element, Root } from 'hast'
 import gfm from 'remark-gfm'
 import highlight from 'rehype-highlight'
-import { Check, Copy } from 'lucide-react'
-import { go } from './store.ts'
+import { Check, Copy, Image } from 'lucide-react'
+import { api, go } from './store.ts'
 
 export function CopyButton({ text }: { text: () => string }) {
   const [ok, set] = useState(false)
@@ -18,17 +19,97 @@ export class Guard extends Component<{ children: ReactNode; fallback: (again: ()
 }
 const decoded = (t: string) => { try { return decodeURIComponent(t) } catch { return t } }
 const plain = (n: any): string => typeof n === 'string' ? n : Array.isArray(n) ? n.map(plain).join('') : n?.props?.children ? plain(n.props.children) : ''
-export const Md = memo(function Md({ text, cwd }: { text: string; cwd?: string }) {
-  return <div className="md"><Guard key={text.length} fallback={() => <pre className="out">{text}</pre>}><Markdown remarkPlugins={[gfm]} rehypePlugins={[[highlight, { detect: false, ignoreMissing: true }]]} components={{
+export const MarkdownFolder = createContext<string | undefined>(undefined)
+export const isMarkdown = (path: string) => /\.(?:md|markdown|mdown|mkd|mkdn)$/i.test(path)
+const slug = (s: string) => s.trim().toLowerCase().replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '').replace(/\s/g, '-')
+const headingText = (n: Element): string => n.children.map(c => c.type === 'text' ? c.value : c.type === 'element' ? headingText(c) : '').join('')
+
+/** Several messages on the same page can use the same headings and footnote names. */
+function anchors(prefix: string) {
+  return (tree: Root) => {
+    const seen = new Map<string, number>()
+    function visit(parent: Root | Element, inLink = false) {
+      parent.children.forEach((el, i) => {
+        if (el.type !== 'element') return
+        const p = el.properties
+        if (inLink && el.tagName === 'img') {
+          // A linked badge already has a destination. Don't nest controls inside its link.
+          parent.children[i] = { type: 'text', value: String(p.alt || 'Image') }
+          return
+        }
+        if (p.id) p.id = prefix + p.id
+        else if (/^h[1-6]$/.test(el.tagName)) {
+          const base = slug(headingText(el))
+          let key = base, index = seen.get(base) ?? 0
+          while (seen.has(key)) key = base + '-' + ++index
+          seen.set(base, index)
+          seen.set(key, 0)
+          p.id = prefix + 'heading-' + key
+        }
+        if (p.id && el.tagName !== 'a') p.tabIndex = -1
+        if (p.dataFootnoteRef) p.ariaDescribedBy = [prefix + 'footnote-label']
+        if (typeof p.href === 'string' && p.href.startsWith('#')) {
+          const id = p.href.slice(1)
+          const target = p.dataFootnoteRef || 'dataFootnoteBackref' in p ? id : 'heading-' + slug(decoded(id))
+          p.href = '#' + encodeURIComponent(prefix + target)
+        }
+        visit(el, inLink || el.tagName === 'a')
+      })
+    }
+    visit(tree)
+  }
+}
+function localPath(path: string, cwd?: string) {
+  if (!path || /[:?\\\x00-\x1f]/.test(path) || path.startsWith('//')) return
+  return path.startsWith('/') ? path : cwd ? `${cwd}/${path.replace(/^\.\//, '')}` : undefined
+}
+function fileLink(href: string, cwd?: string) {
+  const [file, fragment] = href.split('#').map(decoded)
+  const line = /:([1-9]\d*)$/.exec(file)?.[1] ?? /^L([1-9]\d*)(?:-L?\d+)?$/i.exec(fragment)?.[1]
+  const path = localPath(file.replace(/:[1-9]\d*$/, ''), cwd)
+  if (!path) return
+  return `/files?path=${encodeURIComponent(path)}` + (line ? `&line=${line}` : fragment && isMarkdown(path) ? `&section=${encodeURIComponent(fragment)}` : '')
+}
+function jump(id: string) {
+  const target = document.getElementById(id)
+  target?.focus({ preventScroll: true })
+  target?.scrollIntoView({ block: 'start' })
+}
+
+/** Only read local images on request, through the same checks as the file viewer. */
+function LocalImage({ path, alt, title }: { path: string; alt: string; title?: string }) {
+  const [src, set] = useState(''), [busy, loading] = useState(false), [failed, fail] = useState(false)
+  async function show() {
+    loading(true)
+    try {
+      const file = await api('GET', `/api/file?path=${encodeURIComponent(path)}`)
+      if (file.kind === 'image') set(file.text)
+      else fail(true)
+    } catch { fail(true) } finally { loading(false) }
+  }
+  if (failed) return <span className="muted">Image unavailable · {alt || path}</span>
+  if (src) return <img src={src} alt={alt} title={title} onError={() => fail(true)} />
+  return <button type="button" className="md-image" title={path} disabled={busy} onClick={show}><Image size={15} />Show image · {alt || path}</button>
+}
+export const Md = memo(function Md({ text, cwd, section }: { text: string; cwd?: string; section?: string }) {
+  const prefix = useId() + '-', folder = useContext(MarkdownFolder), base = cwd || folder
+  useEffect(() => { if (section) jump(prefix + 'heading-' + slug(section)) }, [section, prefix])
+  return <div className="md"><Guard key={text.length} fallback={() => <pre className="out">{text}</pre>}><Markdown remarkPlugins={[gfm]} rehypePlugins={[[anchors, prefix], [highlight, { detect: false, ignoreMissing: true }]]}
+    urlTransform={url => /^[^:/?#]+\.\w+:[1-9]\d*$/.test(url) ? './' + url : defaultUrlTransform(url)} components={{
     pre: ({ children }) => <pre><CopyButton text={() => plain(children).replace(/\n$/, '')} />{children}</pre>,
     table: ({ children }) => <div className="tw"><table>{children}</table></div>,
-    img: ({ alt }) => <span className="muted">[image: {alt || 'untitled'}]</span>,
-    a: ({ href = '', children }) => {
-      if (/^https?:/.test(href)) return <a href={href} target="_blank" rel="noreferrer noopener">{children}</a>
-      const m = /^([^#?:]+?)(?::(\d+))?$/.exec(decoded(href))
-      if (!m) return <>{children}</>
-      const path = m[1].startsWith('/') ? m[1] : cwd ? `${cwd}/${m[1]}` : ''
-      return path ? <a href={`/files?path=${encodeURIComponent(path)}`} onClick={e => { e.preventDefault(); go(`/files?path=${encodeURIComponent(path)}${m[2] ? `&line=${m[2]}` : ''}`) }}>{children}</a> : <>{children}</>
+    img: ({ alt = '', src, title }) => {
+      const url = typeof src === 'string' ? src : ''
+      if (/^https?:\/\//i.test(url)) return <a href={url} className="md-image" target="_blank" rel="noreferrer noopener" title={url}><Image size={15} />Open image · {alt || url}</a>
+      const path = localPath(decoded(url.split('#')[0]), base)
+      return path ? <LocalImage key={path} path={path} alt={alt} title={title} /> : <span className="muted">{alt || 'Image unavailable'}</span>
+    },
+    a: ({ node, href = '', children, ...props }) => {
+      if (/^https?:\/\//i.test(href)) return <a {...props} href={href} target="_blank" rel="noreferrer noopener">{children}</a>
+      if (/^mailto:/i.test(href)) return <a {...props} href={href}>{children}</a>
+      if (href.startsWith('#')) return <a {...props} href={href} onClick={e => { e.preventDefault(); jump(decoded(href.slice(1))) }}>{children}</a>
+      const to = fileLink(href, base)
+      return to ? <a {...props} href={to} onClick={e => { if (!e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) { e.preventDefault(); go(to) } }}>{children}</a> : <>{children}</>
     },
   }}>{text}</Markdown></Guard></div>
 })
