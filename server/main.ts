@@ -27,6 +27,7 @@ import * as self from './self.ts'
 import * as stats from './stats.ts'
 import * as updates from './updates.ts'
 import { chooseUsage, startUsage, usage } from './usage.ts'
+import * as bugs from './bugs.ts'
 import * as attention from './attention.ts'
 import { settle } from './cards.ts'
 import { followUp } from './followup.ts'
@@ -60,8 +61,10 @@ const readAccount = login
 // ---------------------------------------------------------------- routes
 type Ctx = { q: URLSearchParams; body: any; p: string[]; who: auth.Who; /** The one the page is on. */ readonly project: string }
 type Handler = (c: Ctx) => unknown
-const routes: { method: string; match: RegExp; run: Handler }[] = []
-const on = (method: string, path: string, h: Handler) => routes.push({ method, match: new RegExp(`^${path.replace(/:n/g, '(\\d+)').replace(/:id/g, '([\\w-]+)')}$`), run: h })
+const routes: { method: string; path: string; match: RegExp; run: Handler }[] = []
+const on = (method: string, path: string, h: Handler) => routes.push({ method, path, match: new RegExp(`^${path.replace(/:n/g, '(\\d+)').replace(/:id/g, '([\\w-]+)')}$`), run: h })
+/** A request without the names and numbers in its address, for bug reports. */
+const pattern = (method: string, path: string) => { const r = routes.find(r => r.method === method && r.match.exec(path)); return r ? `${method} ${r.path}` : 'Another request' }
 /** Names the pages that are on disk now, so that a tab from before an update can tell that it is old. */
 const build = () => { try { return /<script[^>]* src="([^"]+)"/.exec(readFileSync(join(import.meta.dirname, '../dist/index.html'), 'utf8'))?.[1] ?? '' } catch { return '' } }
 const need = (v: string | null, what: string) => { if (!v) throw new Problem(`Missing ${what}.`); return v }
@@ -95,13 +98,15 @@ on('POST', '/api/codex/signout', async () => {
   const open = T.liveThreads().filter(t => t.used === 'codex'); if (open.some(t => t.state !== 'ready')) throw new Problem('A Codex session is at work. Stop it first.', 409)
   await Promise.all(open.map(t => t.close())); return codexAccount.signOut()
 })
-on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings') } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.codex_full_access !== undefined) { setSetting('codex_full_access', c.body.codex_full_access === true); changed('settings'); void T.refit('codex') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
+on('PUT', '/api/settings', c => { for (const k of ['max_live', 'max_crew']) if (c.body[k] !== undefined) { setSetting(k, Math.min(100, Math.max(0, Math.floor(Number(c.body[k])) || 0))); changed('settings'); void team.dispatch() } if (c.body.paused !== undefined) team.setPaused(c.project, !!c.body.paused); if (c.body.day_limit !== undefined) { setSetting('day_limit', Math.max(0, Number(c.body.day_limit) || 0)); changed('settings'); void team.dispatch() } if (c.body.codex_credits !== undefined) { setSetting('codex_credits', !!c.body.codex_credits); changed('settings'); void team.dispatch() } if (c.body.codex_full_access !== undefined) { setSetting('codex_full_access', c.body.codex_full_access === true); changed('settings'); void T.refit('codex') } if (c.body.trust) { T.trust(files.allowed(String(c.body.trust))); changed('settings') } if (c.body.mission !== undefined) { projects.setOwn(c.project, 'mission', String(c.body.mission).slice(0, 4000)); changed('settings') } return {} })
 
 on('GET', '/api/usage-sharing', usage)
 on('PUT', '/api/usage-sharing', c => {
   if (typeof c.body?.enabled !== 'boolean') throw new Problem('Choose whether to share usage data.')
   return chooseUsage(c.body.enabled)
 })
+on('POST', '/api/bugs/details', c => ({ details: bugs.details(c.body, pattern) }))
+on('POST', '/api/bugs', c => bugs.report(c.body))
 on('GET', '/api/updates', () => updates.updates())
 on('PUT', '/api/updates', c => { if (typeof c.body.automatic !== 'boolean') throw new Problem('Say whether updates install themselves.'); return updates.setAutomatic(c.body.automatic) })
 on('POST', '/api/updates/check', () => updates.check())
@@ -167,7 +172,7 @@ on('GET', '/api/avatars', () => faces.faces())
 on('POST', '/api/avatars', c => faces.saveFace(undefined, c.body))
 on('PUT', '/api/avatars/:id', c => faces.saveFace(c.p[0], c.body))
 on('DELETE', '/api/avatars/:id', c => faces.dropFace(c.p[0]))
-on('GET', '/api/tasks', c => team.tasks(`t.project=? and (t.status not in ('done','canceled') or t.updated_at > ?)`, c.project, Date.now() - 14 * 86_400_000))
+on('GET', '/api/tasks', c => team.tasks(`t.project=? and (t.status not in ('done','canceled') or t.updated_at > ?)`, c.project, Date.now() - 14 * 86_400_000).map(team.withHeld))
 on('POST', '/api/tasks', c => team.createTask(c.body, 'you', { project: c.project }))
 on('GET', '/api/tasks/:n', c => ({ ...team.taskPage(Number(c.p[0])), notes: self.notesOn(Number(c.p[0])) }))
 on('PUT', '/api/tasks/:n', c => team.updateTask(Number(c.p[0]), c.body))
@@ -338,7 +343,7 @@ const server = createServer(async (req, res) => {
     createReadStream(hit).on('error', () => res.destroy()).pipe(res)
   } catch (e: any) {
     const code = e instanceof Problem || e instanceof backends.Wrong ? e.status : 500
-    if (code === 500) console.error(e)
+    if (code === 500) { console.error(e); bugs.noteError(pattern(req.method ?? '', (req.url ?? '').split('?')[0]), e) }
     if (!res.headersSent) send(res, code, { error: code === 500 ? `Something went wrong: ${e.message}` : e.message })
     else res.end()
   }
@@ -401,4 +406,4 @@ server.listen(config.port, '127.0.0.1', () => {
 let stopping = false
 const stop = async () => { if (stopping) return; stopping = true; setTimeout(() => process.exit(0), 12_000); const gone = T.leave(); team.leave(); term.closeAll(); server.close(); await gone; process.exit(0) }
 process.on('SIGTERM', stop); process.on('SIGINT', stop)
-process.on('unhandledRejection', e => console.error('unhandled', e))
+process.on('unhandledRejection', e => { console.error('unhandled', e); bugs.noteError('unhandled', e) })

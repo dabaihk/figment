@@ -5,16 +5,19 @@ import type { Element, Root } from 'hast'
 import gfm from 'remark-gfm'
 import highlight from 'rehype-highlight'
 import { Check, Copy, Image } from 'lucide-react'
-import { api, go } from './store.ts'
+import { api, go, trouble } from './store.ts'
 
 export function CopyButton({ text }: { text: () => string }) {
   const [ok, set] = useState(false)
   return <button type="button" className="btn quiet small only cp" title="Copy" aria-label="Copy" onClick={() => { void navigator.clipboard.writeText(text()).then(() => { set(true); setTimeout(() => set(false), 1400) }) }}>{ok ? <Check size={14} /> : <Copy size={14} />}</button>
 }
+/** An error for a bug report: what it says, and where. */
+export const said = (e: unknown) => e instanceof Error ? (e.stack?.includes(e.message) ? e.stack : `${e.message}\n${e.stack ?? ''}`).split('\n').slice(0, 5).join('\n') : String(e)
 /** Keeps one broken piece of content, or one broken page, from taking everything else with it. */
 export class Guard extends Component<{ children: ReactNode; fallback: (again: () => void) => ReactNode }, { bad: boolean }> {
   state = { bad: false }
   static getDerivedStateFromError() { return { bad: true } }
+  componentDidCatch(e: unknown) { trouble(said(e)) }
   render() { return this.state.bad ? this.props.fallback(() => this.setState({ bad: false })) : this.props.children }
 }
 const decoded = (t: string) => { try { return decodeURIComponent(t) } catch { return t } }

@@ -1,12 +1,12 @@
-# How it is built
+# How Figment runs Claude Code and Codex CLI
 
-One Node process, one SQLite file, one React client. No other services.
+Figment is a self-hosted web UI with one Node.js server, one SQLite database and a React client. It starts Claude Code and Codex CLI on the host. Each program has its own [driver](#drivers), and both send requests for human decisions to the same [project queue](#what-reaches-the-captain).
 
 ## Two layers
 
 | Layer | Unit | Code |
 | --- | --- | --- |
-| Sessions | A thread is one Claude Code session, driven through a driver, or followed from its transcript when another program holds it | `server/threads.ts`, `server/drivers/` |
+| Sessions | A thread belongs to Claude Code or Codex. Figment can also follow the transcript of a Claude Code session open in another program | `server/threads.ts`, `server/drivers/` |
 | Restarts | systemd stops the service and nothing else. The service ends its own Claude processes, or the next start does after a crash; jobs in the background go on, and tasks that were cut off continue in their session | `server/processes.ts` |
 | Work | A task belongs to an agent. Doing it is a run. A run happens in a thread | `server/team.ts` |
 
@@ -101,13 +101,13 @@ Four modules stand on the two layers. They use them through a few openings and a
 
 `server/attention.ts` alone decides:
 
-- **Decide.** Something stands still until you answer: permissions, questions, plans, reviews, blocked work, approvals in a workflow. Always shown. Only the last run of a task says how it stands; an earlier one may end late.
+- **Decide.** A permission request, question, plan, review, blocked task or workflow approval needs your answer. You can snooze a decision. Only the latest run determines the state of a task, even if an earlier run finishes late.
 - **Read.** Messages to you, workflows you started, results of tasks you created, urgent ones, and those of agents set to show every result. Shown until read.
 - **Loop.** The rest: hand-offs, a lead's reviews, retries, check-ins, routine results. Counted, never shown as an item.
 
 **What comes next.** A review, a plan, an approval and anything to read can be settled together with a follow-up (`server/followup.ts`): a question or an instruction for the agent that did the work, or for another one. It is a new task that carries the summary, the reports or the plan with it, in the folder the work was done in. The same agent goes on in the same conversation if nothing else is under way there; an agent whose plan went to another is told not to carry it out.
 
-It also records how long work waited for you.
+The [Bridge API](api.md#how-long-did-work-wait-for-a-decision) reports how long work waited for you. The [queue](../server/attention.ts) puts decisions before reading, then sorts decisions by priority, number of dependent tasks and time waiting.
 
 ### The life of a card
 
@@ -159,7 +159,13 @@ On the first visit to the bridge the captain is asked for a name and a picture. 
 
 ## Side by side
 
-Every session is a Claude process of its own, and so is every task the crew carries out. How many run at once follows the machine: four for each processor core, two of them kept for the captain, and none that would leave less than a tenth of the memory. Settings > Parallel work changes the numbers. An agent takes as many tasks as fit, unless it keeps one long conversation or writes the log. A run that waits for the captain does not count towards the crew's share.
+Each live session runs its own Claude Code or Codex process. By default, [session capacity](../server/threads.ts) is four times the logical CPU count, with a minimum of six slots. Two slots are reserved for the captain. **Settings > Parallel work** changes the limits. When available memory runs low, Figment tries to close an idle session before starting another.
+
+An agent can take several tasks unless it keeps one long conversation or writes the log. A run waiting for the captain does not count towards the crew's share.
+
+What a run costs is known when it ends. Until then the limits per agent and day count it with the average of the agent's last 20 runs that cost something, never more than its budget, or with what it has cost so far if that is more. Before the first run it counts as $5. The whole budget would be too much: with $500 per run and per day, one task would hold up the rest of its agent and, through the limit of the day, the whole crew. So runs side by side can pass a limit of the day by what they cost beyond the average. The budget of a run and the month cap on paid keys are not affected.
+
+`heldBack()` in `server/team.ts` is the one place that decides whether a task may start. It answers with the reason, and the board, the page of the task and the crew's own tools show it.
 
 Tasks of one agent may meet in one folder. Agents are told so, and what else is under way there; with "Own worktree for each task" they cannot get in each other's way at all.
 

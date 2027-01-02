@@ -15,9 +15,9 @@ try {
   await p.goto(s.base + '/team'); await p.locator('.org img[src^="/avatars/you"]').filter({ visible: true }).first().waitFor(); check('the crew page shows the captain', (await p.locator('main').innerText()).includes('Captain Robin'))
   // the queue: answer in place
   await p.goto(s.base + '/'); await p.waitForSelector('.qi'); check('the captain is asked only once', await p.getByRole('dialog').count() === 0)
-  const n = await p.locator('.qi .sq.decide').count()
-  await p.getByRole('button', { name: /Pick a button colour/ }).first().click(); await p.locator('.opt', { hasText: 'Green' }).click()
-  await p.waitForFunction((n: number) => document.querySelectorAll('.qi .sq.decide').length < n, n); check('a question is answered from the queue', true)
+  // Its own card has to go. The number of cards may stay the same: the session goes on, and can come back at once with a card for its last words.
+  const asked = p.locator('.qi[data-key^="ask:"]', { hasText: 'Pick a button colour' }); await asked.click(); await p.locator('.opt', { hasText: 'Green' }).click()
+  await asked.waitFor({ state: 'detached' }); check('a question is answered from the queue', true)
   await p.getByRole('button', { name: /Find why the library/ }).first().click(); await p.getByRole('button', { name: 'Accept', exact: true }).click(); await s.until('accepted', async () => (await s.api('GET', `/api/tasks/${s.ids.task}`)).status === 'done'); check('a review is accepted from the queue', true)
   await p.getByRole('button', { name: /Plan the migration/ }).first().click(); await p.getByRole('button', { name: 'Hand to another agent' }).click(); const hand = p.getByRole('dialog'); await hand.getByLabel('Send to').selectOption({ label: 'Mei, Communications' }); await hand.getByLabel('Question or instruction').fill('Build this plan'); if (process.env.SHOTS) await p.screenshot({ path: `${process.env.SHOTS}/followup.png` })
   await hand.getByRole('button', { name: 'Send', exact: true }).click(); const handed: any = await s.until('the plan to be handed over', async () => (await s.api('GET', '/api/tasks')).find((t: any) => t.title === 'Build this plan')); await hand.waitFor({ state: 'detached' }); check('a plan is handed to another agent from the queue', handed.brief.includes('Change the header'), handed)
@@ -65,8 +65,8 @@ try {
   // dictation, with a stand-in for the browser's recogniser
   await p.goto(s.base + '/threads'); await p.locator('.box textarea').fill(''); await p.getByRole('button', { name: /^Dictate/ }).click(); await p.waitForSelector('.hearing')
   const speak = (text: string, final: boolean) => p.evaluate(([t, f]: any) => { const r: any = [{ transcript: t }]; r.isFinal = f; (window as any).recogniser.onresult({ resultIndex: 0, results: [r] }) }, [text, final])
-  await speak('fix the', false); check('words show while they are spoken', (await p.locator('.hearing').innerText()).includes('fix the') && await p.locator('.box textarea').inputValue() === '')
-  await speak('fix the header', true); await speak('and test it', true); await p.waitForTimeout(100); check('spoken words land in the message', await p.locator('.box textarea').inputValue() === 'fix the header and test it', await p.locator('.box textarea').inputValue())
+  await speak('fix the', false); await p.locator('.hearing', { hasText: 'fix the' }).waitFor(); check('words show while they are spoken', await p.locator('.box textarea').inputValue() === '')
+  await speak('fix the header', true); await speak('and test it', true); await p.waitForFunction(() => document.querySelector<HTMLTextAreaElement>('.box textarea')?.value.endsWith('test it')).catch(() => {}); check('spoken words land in the message', await p.locator('.box textarea').inputValue() === 'fix the header and test it', await p.locator('.box textarea').inputValue())
   await p.getByRole('button', { name: 'Stop dictation' }).click(); await p.waitForSelector('.hearing', { state: 'detached' })
   await p.locator('.box textarea').fill('Please'); await p.getByRole('button', { name: /^Dictate/ }).click(); await speak('ask cloud code about it', true); await p.getByRole('button', { name: 'Stop dictation' }).click(); await p.waitForSelector('.hearing.fixed', { timeout: 20000 })
   check('misheard words are corrected after dictation', await p.locator('.box textarea').inputValue() === 'Please ask Claude Code about it', await p.locator('.box textarea').inputValue())
